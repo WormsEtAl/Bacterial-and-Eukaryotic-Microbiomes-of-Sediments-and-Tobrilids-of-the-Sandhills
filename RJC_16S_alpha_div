@@ -1,0 +1,1523 @@
+library(tidyverse)
+library(phyloseq)
+library(microViz)
+library(zCompositions)
+library(compositions)
+library(vegan)
+##Mapping and ASV Tables####
+mapping <- read.csv("salci_all_bac_metadata.csv",
+                    quote = "", 
+                    sep = ",", 
+                    header = T, 
+                    row.names = 1, 
+                    check.names = F, 
+                    blank.lines.skip = FALSE)
+# Order metadata aka mapping data frame
+map <- mapping[order(rownames(mapping)),]
+map$id <- rownames(map) # Include rownames as a column
+map$Rep <- as.factor(map$Rep) # Make absolutely sure certain variables are factors
+
+# ASV tables from all samples
+# YOU HAVE TO MAKE SURE THERE ARE NO ROW DUPLICATES
+bacasv_taxa <- read.csv("bac_asv_all_sediment_corrected_to_0.3g.csv", 
+                        quote = "", 
+                        row.names = 1, 
+                        sep = ",", 
+                        header = T, 
+                        check.names = F, 
+                        blank.lines.skip = FALSE)
+#rownames(bacasv_taxa) <- bacasv_taxa$ASV
+
+###Alpha Diversity####
+# Plot richness early, BEFORE GDM AND POST-HOC
+library(glmmTMB)
+library(car)
+library(emmeans)
+library(DHARMa)
+library(multcomp)
+library(ggpubr)
+bacasv_filtered <- subset(bacasv_taxa, select=colnames(bacasv_taxa) %in% rownames(map))
+bac <- bacasv_filtered[,order(colnames(bacasv_filtered))]
+
+# Make sure metadata aligns with ASV table
+rownames(map)==colnames(bac)
+
+#Bacteria phyloseq object setup
+bac_asv <- otu_table(as.matrix(bac), taxa_are_rows = T)
+bac_tax <- as.matrix(bacasv_taxa[174:180]) %>% tax_table()
+# bac_tree <- ape::read.tree("bac_16s_tree_fasttree.nwk")
+bac_tree <- ape::read.tree("bac_ASV_seq_sediment_corrected_to_0.3g.nwk") # Tree for Faith
+bacasv_all <- phyloseq(bac_asv, sample_data(map), bac_tax, bac_tree) # Phyloseq object
+str(bacasv_all) # Check all
+# Include only Mallard, Island, and Border, since those lakes had nematodes
+# But keep them for sediment
+bacasv_sed <- bacasv_all %>% ps_filter(Type == "Sediment")
+# For Tobrilids, make sure there are only samples with nematode ID
+bacasv_nem_id <- bacasv_all %>% ps_filter(Type == "Nematode" & 
+                                            nem_id != "none" & 
+                                            nem_id != "Semitobrilus sp. group 2")
+bacasv_nem_id@sam_data$Lake <- as.factor(bacasv_nem_id@sam_data$Lake)
+# Seq depth
+bac_asv_nem_seq_depth <- sample_sums(bacasv_nem_id)
+summary(bac_asv_nem_seq_depth)
+
+# alpha stats
+# Include chao1
+bac_alpha <- estimate_richness(bacasv_all, measures = c("Observed", "Shannon", "Chao1"))
+
+###construct data frame for statistic test among Treatment
+order_alpha_bac <- bac_alpha[order(rownames(bac_alpha)),]
+bac_alpha_stat <- cbind(order_alpha_bac, map)
+bac_alpha_stat$facet = factor(bac_alpha_stat$Type, levels = c("Sediment", "Nematode"))
+
+bac_alpha_stat_nem <- dplyr::filter(bac_alpha_stat, Type == "Nematode")
+
+bac_alpha_stat_sed <- bac_alpha_stat %>% dplyr::filter(Type == "Sediment")
+bac_alpha_stat_sed <- bac_alpha_stat_sed[order(bac_alpha_stat_sed$Type, decreasing = TRUE),]
+#euk_alpha_stat <- factor(euk_alpha_stat$Type, levels = c("Sediment", "Nematode"))
+#Alpha diversity plots of bacteria from single nematodes.
+#Change to fill=nem_id after fill=Lake
+bac_alpha_stat_nem_nem_id_only <- bac_alpha_stat_nem %>% dplyr::filter(nem_id != "none" 
+                                                                       & nem_id != "Semitobrilus sp. group 2")
+bac_alpha_stat_nem_nem_id_only$nem_id <- factor(bac_alpha_stat_nem_nem_id_only$nem_id, 
+                                                levels = c("Tobrilus sp. group 1", 
+                                                           "Semitobrilus sp. group 1", 
+                                                           "Neotobrilus sp. group 1"))
+
+##Rarefaction#####
+library(vegan)
+map_nem <- map %>% dplyr::filter(Type == "Nematode" &
+                                   nem_id != "none" & 
+                                   nem_id != "Semitobrilus sp. group 2")
+# Extract OTU table from phyloseq object
+# vegan expects samples as rows, OTUs as columns
+bac_asv <- as.data.frame(t(otu_table(bacasv_all)))
+#bac_asv_nem <- as.data.frame(t(otu_table(bacasv_nem_id)))  # transpose if samples are columns
+rare_list <- rarecurve(bac_asv, step = 50, tidy = TRUE)
+rare_list$id <- rare_list$Site
+#rare_list_meta <- merge(rare_list, map, by = "id") # Add all metadata
+
+# Get sample metadata
+meta <- data.frame(sample_data(bacasv_all))
+meta$Site <- rownames(map)  # make sure sample names are a column
+
+# Merge with rarefaction data
+rare_df <- merge(rare_list, meta, by = "Site")
+
+# Plot colored by a metadata variable, e.g. "Treatment"
+ggplot(rare_df, aes(x = Sample, 
+                    y = Species, 
+                    group = Site, 
+                    color = Type)) +
+  geom_line() +
+  labs(x = "Number of Reads", y = "Species Richness") +
+  #guides(color = "none") +
+  theme_minimal()
+
+
+######Nematode####
+map_nem <- map %>% dplyr::filter(Type == "Nematode" &
+                                   nem_id != "none" & 
+                                   nem_id != "Semitobrilus sp. group 2")
+bac_asv_nem <- as.data.frame(t(otu_table(bacasv_nem_id)))  # transpose if samples are columns
+rare_list_nem <- rarecurve(bac_asv_nem, step = 50, tidy = TRUE)
+
+# Get sample metadata
+meta_nem <- data.frame(sample_data(bacasv_nem_id))
+meta_nem$Site <- rownames(meta_nem)  # make sure sample names are a column
+
+# Merge with rarefaction data
+rare_df_nem <- merge(rare_list_nem, meta_nem, by = "Site")
+# Fix order
+rare_df_nem$Lake <- factor(rare_df_nem$Lake, 
+                           levels = c("Mallard's Arm",
+                                      "Island",
+                                      "Kokjohn"))
+
+# Plot colored by Lake
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+bac_nem_rarefaction <- ggplot(rare_df_nem, aes(x = Sample, 
+                      y = Species, 
+                      group = Site, 
+                      color = Lake)) +
+  geom_line(linewidth = 0.6) +
+  labs(x = "Number of Reads", y = "Species Richness") +
+  #guides(color = "none") +
+  theme_minimal() +
+  scale_color_manual(name = NULL, 
+                     values = c("#619CFF", "#00BA38", "#F8766D")) +
+  theme(#legend.position = "none",
+    axis.title.x = element_text(family = "Arial", size = 14),
+    axis.text.x = element_text(family = "Arial", size = 14),
+    axis.title.y = element_text(family = "Arial", size = 14),
+    axis.text.y = element_text(family = "Arial", size = 14),
+    legend.text = element_text(family = "Arial", size = 14),
+    panel.grid.major = element_blank())
+bac_nem_rarefaction
+
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/Rarefaction/"
+ggsave("bac_nem_rarefaction.png", 
+       plot = bac_nem_rarefaction, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7.15, 
+       height = 5.11)
+#####Sediment####
+# Extract OTU table from phyloseq object
+# vegan expects samples as rows, OTUs as columns
+bac_asv_sed <- as.data.frame(t(otu_table(bacasv_sed)))  # transpose if samples are columns
+rare_list <- rarecurve(bac_asv_sed, step = 50, tidy = TRUE)
+save.image("rarefaction.RData")
+
+# Get sample metadata
+meta <- data.frame(sample_data(bacasv_sed))
+meta$Site <- rownames(meta)  # make sure sample names are a column
+
+# Merge with rarefaction data
+rare_df_sed <- merge(rare_list, meta, by = "Site")
+rare_df_sed$Lake <- factor(rare_df_sed$Lake, 
+                           levels = c("Mallard's Arm",
+                                      "Island",
+                                      "Goose",
+                                      "Kokjohn",
+                                      "Border"))
+
+# Plot colored by lake
+library(scales) # Force normal scaling instead of scientific notation
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+bac_sed_rarefaction <- ggplot(rare_df_sed, aes(x = Sample, 
+                                               y = Species,
+                                               group = Site, 
+                                               color = Lake)) +
+  geom_line() +
+  labs(x = "Number of Reads", y = "Species Richness") +
+  #guides(color = "none") +
+  theme_minimal() +
+  scale_color_manual(name = NULL, 
+                     values = c("#619CFF", "#00BA38", "#82ba00", "#F8766D", "#c41509")) +
+  scale_x_continuous(labels = label_number()) +
+  theme(#legend.position = "none",
+    axis.title.x = element_text(family = "Arial", size = 14),
+    axis.text.x = element_text(family = "Arial", size = 14),
+    axis.title.y = element_text(family = "Arial", size = 14),
+    axis.text.y = element_text(family = "Arial", size = 14),
+    legend.text = element_text(family = "Arial", size = 14),
+    panel.grid.major = element_blank())
+
+bac_sed_rarefaction
+
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/Rarefaction/"
+ggsave("bac_sed_rarefaction.png", 
+       plot = bac_sed_rarefaction, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7.15, 
+       height = 5.11)
+
+
+
+
+##Generate Hill Numbers Alpha Diversity Metrics####
+library(hillR)
+#Export the out table from the object
+dat3 = as(otu_table(bacasv_all), "matrix")
+#Transform and make into a dataframe
+dat3t2 <- as.data.frame(t(dat3))
+#head(dat3t2)
+#Make an empty dataframe to put your results into
+bac_asv_hill <- dat3t2
+#Calculate Hill Numbers
+bac_asv_hill$rich <- hill_taxa(dat3t2, q=0) 
+bac_asv_hill$shan <- hill_taxa(dat3t2, q=1)
+bac_asv_hill$simp <- hill_taxa(dat3t2, q=2)
+#richness_stat_bac <- cbind(richness_stat_bac, bac_asv_hill$shan)
+#richness_stat_bac <- cbind(richness_stat_bac, bac_asv_hill$rich)
+#colnames(richness_stat_bac)[32] <- "shan_hill"; colnames(richness_stat_bac)[33] <- "rich_hill"
+#bac_asv_hill_short <- bac_asv_hill %>% dplyr::select(nem_id, rich, shan, simp)
+bac_asv_hill_short <- cbind(map, bac_asv_hill)
+bac_asv_hill_short_nem <- bac_asv_hill_short %>% 
+  dplyr::filter(nem_id != "none" & 
+                  nem_id != "Semitobrilus sp. group 2" &
+                  shared != "Semitobrilus:Island")
+
+bac_asv_hill_short_all <- bac_asv_hill_short %>% 
+  dplyr::filter(nem_id != "Semitobrilus sp. group 2")
+
+# Sediment; include Border and Goose
+bac_asv_hill_short_sed <- bac_asv_hill_short %>% 
+  dplyr::filter(Type == "Sediment")
+
+# Include non-hill Chao1
+bac_asv_hill_short_sed <- bac_asv_hill_short_sed %>%
+  left_join(bac_alpha_stat_sed)
+
+
+###Chao1####
+# Sediment
+bac_sed_chao1 <- ggplot(bac_asv_hill_short_sed, aes(x=Lake, y=Chao1, fill=Lake)) + 
+  geom_boxplot() + 
+  #geom_jitter() + 
+  theme_bw() +
+  theme(legend.position = "none", 
+        axis.text.x = element_text(family = "Arial", size = 14),
+        axis.title.y = element_text(family = "Arial", size = 14),
+        axis.text.y = element_text(family = "Arial", size = 14),
+        panel.grid.major = element_blank()) +
+  scale_y_continuous(limits=c(0,17000), expand = c(0, 0)) + 
+  scale_x_discrete(name = NULL, 
+                   limits = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border"),
+                   labels = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border")) +
+  scale_fill_manual(name = NULL, 
+                    values = c("#c41509", "#00BA38", "#82ba00", "#F8766D", "#619CFF")) +
+  #c("#00BA38", "#82ba00", "#F8766D", "#c41509", "#619CFF")) 
+  labs(y = "Bacterial Chao1")
+bac_sed_chao1
+
+
+###AllRich####
+#bac_asv_hill_short_all_no_border_goose <- bac_asv_hill_short_all %>% 
+#  dplyr::filter(Lake != "Border" & Lake != "Goose")
+#
+ggplot(bac_asv_hill_short_all, aes(x=Lake, y=rich, fill=Lake)) + 
+  geom_boxplot() + 
+  #geom_jitter() + 
+  theme_bw() +
+  facet_wrap(~Type)
+
+######AllRichGLM####
+hist(log(bac_asv_hill_short_all$rich))
+hist(bac_asv_hill_short_all$rich)
+# Shapiro-Wilks
+shapiro.test(bac_asv_hill_short_all$rich) # null hypothesis not proved
+# Check jarque bera
+library(tseries)
+set.seed(123)
+jarque.bera.test(bac_asv_hill_short_all$rich)
+
+# Check if mean and variance are equal
+mean_val <- mean(bac_asv_hill_short_all_no_border_goose$rich)
+var_val <- var(bac_asv_hill_short_all_no_border_goose$rich)
+
+cat("Mean:", mean_val, "\n")
+cat("Variance:", var_val, "\n")
+# Variance is way greater than mean. Check with simulateResiduals and run nbinom2
+
+bac_all_rich_glm_nbinom <- glmmTMB(rich ~ Type, data=bac_asv_hill_short_all,
+                            family = nbinom2())
+
+bac_all_rich_glm_pois <- glmmTMB(rich ~ Type, data=bac_asv_hill_short_all,
+                            family = poisson())
+# Check which model is likely better
+AIC(bac_all_rich_glm_nbinom, bac_all_rich_glm_pois) #nbinom has lower score
+# Summaries
+anova(bac_all_rich_glm_nbinom, bac_all_rich_glm_pois)
+summary(bac_all_rich_glm_nbinom)
+Anova(bac_all_rich_glm_nbinom, ddf="Kenward-Roger")
+# Residuals
+bac_all_rich_glm_resids <- residuals(bac_all_rich_glm_nbinom)
+plot(bac_all_rich_glm_resids)
+abline(0,0)
+simulateResiduals(bac_all_rich_glm_nbinom, plot=T)
+
+
+###AllShan####
+
+ggplot(bac_asv_hill_short_all, aes(x=Lake, y=shan, fill=Lake)) + 
+  geom_boxplot() + 
+  #geom_jitter() + 
+  theme_bw() +
+  facet_wrap(~Type)
+
+#####GLM####
+hist(log(bac_asv_hill_short_all$shan))
+hist(bac_asv_hill_short_all$shan)
+shapiro.test(log(bac_asv_hill_short_all$shan))
+# Check if mean and variance are equal
+mean_val <- mean(bac_asv_hill_short_all$shan)
+var_val <- var(bac_asv_hill_short_all$shan)
+
+cat("Mean:", mean_val, "\n")
+cat("Variance:", var_val, "\n")
+# Variance is way greater than mean. Check with simulateResiduals and run nbinom2 or gamma
+
+bac_all_shan_glm_nbinom <- glmmTMB(shan ~ Type, data = bac_asv_hill_short_all, family = nbinom2())
+bac_all_shan_glm_pois <- glmmTMB(shan ~ Type, data = bac_asv_hill_short_all, family = poisson())
+bac_all_shan_glm_gamma <- glmmTMB(shan ~ Type, data = bac_asv_hill_short_all, family = Gamma(link = "log"))
+# Check which model is likely better
+AIC(bac_all_shan_glm_nbinom, bac_all_shan_glm_pois, bac_all_shan_glm_gamma) # Gamma has lower score
+# Summaries
+anova(bac_all_shan_glm_nbinom, bac_all_shan_glm_pois, bac_all_shan_glm_gamma)
+summary(bac_all_shan_glm_gamma)
+Anova(bac_all_shan_glm_gamma, ddf="Kenward-Roger")
+# Residuals
+bac_all_shan_glm_resids <- residuals(bac_all_shan_glm_gamma)
+plot(bac_all_shan_glm_resids)
+abline(0,0)
+simulateResiduals(bac_all_shan_glm_gamma, plot=T)
+# Contrasts
+emmeans(bac_all_shan_glm_gamma, pairwise~Type, type="Response")
+
+##NemLakeRichHill####
+#Remove K.R4.N2 since it has a richness of 0.
+bac_asv_hill_short_nem$id <- rownames(bac_asv_hill_short_nem)
+bac_asv_hill_short_nem <- bac_asv_hill_short_nem %>% dplyr::slice(-c(66))
+ggplot(bac_asv_hill_short_nem, aes(x=Lake, y=rich, fill=Lake)) + 
+  geom_boxplot() + 
+  #geom_jitter() + 
+  theme_bw() +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 0, hjust = 0.5), 
+        panel.grid.major = element_blank()) + 
+  scale_y_continuous(limits=c(0,150), expand = c(0, 0)) + 
+  scale_x_discrete(name = NULL, limits = c("Mallard's Arm","Island", "Kokjohn"),
+                   labels = c("Mallard's Arm","Island","Kokjohn")) +
+  scale_fill_manual(name = NULL, values = c("#00BA38", "#F8766D", "#619CFF")) +
+  labs(y = "Bacterial Richness of Nematodes\n(Hill Numbers)") 
+
+
+######NemLakeRichHillGLM####
+hist(log(bac_asv_hill_short_nem$rich))
+bac_nem_lake_rich_glm <- glmmTMB(log(rich) ~ Lake + (1|nem_id), data=bac_asv_hill_short_nem)
+summary(bac_nem_lake_rich_glm)
+Anova(bac_nem_lake_rich_glm, ddf="Kenward-Roger")
+
+bac_nem_lake_rich_resids <- residuals(bac_nem_lake_rich_glm)
+plot(bac_nem_lake_rich_resids)
+abline(0,0)
+simulateResiduals(bac_nem_lake_rich_glm, plot=T)
+emmeans(bac_nem_lake_rich_glm, pairwise~Lake, type="Response")
+
+##NemIDRichHill####
+#Remove K.R4.N2 since it has a richness of 0.
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+bac_asv_hill_short_nem$id <- rownames(bac_asv_hill_short_nem)
+bac_asv_hill_short_nem <- bac_asv_hill_short_nem %>% dplyr::filter(id != "K.R4.N2") # K-R4-N2 has 0 richness lol
+# Remove that damn Semitobrilus:Island
+bac_asv_hill_short_nem <- bac_asv_hill_short_nem %>% dplyr::filter(shared != "Semitobrilus:Island")
+
+# Re-order
+bac_asv_hill_short_nem$shared <- factor(bac_asv_hill_short_nem$shared, 
+                                        levels = c("Tobrilus:Mallard", 
+                                                   "Semitobrilus:Mallard",
+                                                   "Tobrilus:Island", 
+                                                   "Neotobrilus:Kokjohn"))
+# Rename shared column
+bac_asv_hill_short_nem <- bac_asv_hill_short_nem %>% rename(NemLake = shared)
+#Use either nem_id or shared
+bac_nem_id_rich_hill <- ggplot(bac_asv_hill_short_nem, aes(x=Lake, y=rich, color=NemLake)) + 
+  geom_boxplot(outlier.shape = NA) + 
+  geom_jitter() + 
+  theme_bw() +
+  theme(legend.position = "right",
+        legend.text = element_text(family = "Arial", size = 14), 
+        legend.title = element_text(family = "Arial", size = 14),
+        axis.text.x = element_text(family = "Arial", size = 14),
+        axis.title.y = element_text(family = "Arial", size = 14),
+        axis.text.y = element_text(family = "Arial", size = 14),
+        panel.grid.major = element_blank()) + 
+  scale_y_continuous(name = "Bacterial Richness", 
+                     limits = c(0,150), expand = c(0, 0)) + 
+  scale_x_discrete(name = NULL, 
+                   limits = c("Mallard's Arm", "Island", "Kokjohn"),
+                   labels = c("Mallard's Arm", "Island", "Kokjohn")) +
+  scale_color_manual(limits = c("Tobrilus:Mallard", "Semitobrilus:Mallard", "Tobrilus:Island", "Neotobrilus:Kokjohn"),
+                     labels = c("Tobrilus:Mallard", "Semitobrilus:Mallard", "Tobrilus:Island", "Neotobrilus:Kokjohn"),
+                     values = c("#61EBFF", "#619CFF", "#00BA38", "#F8766D")) 
+  #abs(y = "Bacterial Richness of Nematodes\n(Hill Numbers)", fill = "Nematode Identity:Lake") 
+bac_nem_id_rich_hill
+
+# Save plot
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/hill/Bacteria/Richness/Nematode/"
+ggsave("nemlake.png", 
+       plot = bac_nem_id_rich_hill, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7.15, 
+       height = 5.11)
+
+######NemIDRichHillGLM####
+bac_asv_hill_short_nem$id <- rownames(bac_asv_hill_short_nem)
+bac_asv_hill_short_nem <- bac_asv_hill_short_nem %>% dplyr::filter(id != "K.R4.N2") # K-R4-N2 has 0 richness lol
+# Histogram and shapiro test
+hist(bac_asv_hill_short_nem$rich)
+hist(log(bac_asv_hill_short_nem$rich)) # Looks good so far
+
+# Density plots
+ggdensity(log(bac_asv_hill_short_nem$rich))
+ggqqplot(log(bac_asv_hill_short_nem$rich))
+
+# Shapiro-Wilk for normality
+shapiro.test(bac_asv_hill_short_nem$rich)
+shapiro.test(log(bac_asv_hill_short_nem$rich)) # > 0.05 so can't reject normality
+# Log data likely to be normal
+# Check skewedness and kurtosis with Jarque-Bera
+library(tseries)
+set.seed(123)
+jarque.bera.test(bac_asv_hill_short_nem$rich)
+# Reject null hypothesis that data is normal
+# Shapiro-Wilk takes priority
+set.seed(123)
+jarque.bera.test(log(bac_asv_hill_short_nem$rich))
+# Fail to reject null hypothesis that data is normal
+
+# GLM with shared (nem_id:lake)
+bac_asv_hill_short_nem$Lake <- as.factor(bac_asv_hill_short_nem$Lake) # make sure lake is a factor
+bac_asv_hill_short_nem$shared <- as.factor(bac_asv_hill_short_nem$shared)
+# Remove semitobrilus
+bac_nem_id_rich_glm <- glmmTMB(log(rich) ~ shared + (1 | Lake:Rep), data = bac_asv_hill_short_nem)
+summary(bac_nem_id_rich_glm)
+Anova(bac_nem_id_rich_glm, ddf = "Kenward-Roger")
+
+# Plot residuals
+bac_nem_id_rich_resids <- residuals(bac_nem_id_rich_glm)
+plot(bac_nem_id_rich_resids)
+abline(0,0)
+bac_nem_rich_res <- simulateResiduals(bac_nem_id_rich_glm, plot = T) # Looks good
+bac_nem_rich_res
+# Also test for overdispersion
+testDispersion(bac_nem_rich_res) # No overdisperison problems
+plot(bac_nem_rich_res)
+# emmeans to compare NemLake richness
+emmeans(bac_nem_id_rich_glm, pairwise~shared, type = "Response")
+# Roughly the same without Semitobrilus:Island
+
+##SedRichHill#####
+# Get fonts
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+bac_sed_rich_hill <- ggplot(bac_asv_hill_short_sed, aes(x=Lake, y=rich, color=Lake)) + 
+  geom_boxplot(outlier.shape = NA) + 
+  geom_jitter() + 
+  theme_bw() +
+  theme(legend.position = "none", 
+       axis.text.x = element_text(family = "Arial", size = 14),
+       axis.title.y = element_text(family = "Arial", size = 14),
+       axis.text.y = element_text(family = "Arial", size = 14),
+       panel.grid.major = element_blank()) +
+  scale_y_continuous(limits=c(0,17000), expand = c(0, 0)) + 
+  scale_x_discrete(name = NULL, 
+                   limits = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border"),
+                   labels = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border")) +
+  scale_color_manual(name = NULL, 
+                    values = c("#c41509", "#00BA38", "#82ba00", "#F8766D", "#619CFF")) +
+  #c("#00BA38", "#82ba00", "#F8766D", "#c41509", "#619CFF")) 
+  labs(y = "Bacterial Richness")
+bac_sed_rich_hill
+
+# Save to disk
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/hill/Bacteria/Richness/Sediment/"
+ggsave("bac_sed_rich_hill_final_all_lakes.png", 
+       plot = bac_sed_rich_hill, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7.15, 
+       height = 5.11)
+
+######SedRichHillGLM####
+hist(bac_asv_hill_short_sed$rich)
+# log histo
+hist(log(bac_asv_hill_short_sed$rich))
+
+# Density plots
+ggdensity(log(bac_asv_hill_short_sed$rich)); ggdensity(bac_asv_hill_short_sed$rich)
+ggqqplot(log(bac_asv_hill_short_sed$rich)); ggqqplot(bac_asv_hill_short_sed$rich)
+
+# nrormality test for both
+shapiro.test(bac_asv_hill_short_sed$rich) # p < 0.05 so probably not normal
+# Data not normal
+shapiro.test(log(bac_asv_hill_short_sed$rich)) # P > 0.05 so probably normal
+# Data is likely normal
+# Check skewedness and kurtosis with Jarque-Bera
+library(tseries)
+set.seed(123)
+jarque.bera.test(bac_asv_hill_short_sed$rich)
+# Can't reject null hypothesis that data is normal
+# Shapiro-Wilk takes priority
+set.seed(123)
+jarque.bera.test(log(bac_asv_hill_short_sed$rich))
+# Can't reject null hypothesis that data is normal; agrees with Shapiro-Wilk
+
+# Male GLM of richness and lake
+bac_sed_rich_glm <- glmmTMB(log(rich) ~ Lake, data = bac_asv_hill_short_sed, family = gaussian())
+# Summary of glm
+summary(bac_sed_rich_glm)
+Anova(bac_sed_rich_glm, ddf = "Kenward-Roger")
+
+# Plot residuals
+bac_sed_rich_resids <- residuals(bac_sed_rich_glm)
+plot(bac_sed_rich_resids)
+abline(0,0)
+bac_sed_res <- simulateResiduals(bac_sed_rich_glm, plot = T)
+# Also test for overdispersion
+testDispersion(bac_sed_res) # No overdisperison problems
+plot(bac_sed_res)
+
+# pairwise means
+emmeans(bac_sed_rich_glm, pairwise~Lake, type = "Response")
+
+####AllShanHill####
+bac_all_shan_hill <- ggplot(bac_asv_hill_short, aes(x=Lake, y=shan, fill=Lake)) + 
+  geom_boxplot() + 
+  #geom_jitter() + 
+  theme_bw() +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 0, hjust = 0.5), 
+        panel.grid.major = element_blank()) +
+  labs(y = "Shannon Diversity Index \n(Hill Numbers)") + 
+  scale_y_continuous(limits=c(0,2700), expand = c(0, 0)) + 
+  scale_x_discrete(name = NULL, limits = c("Mallard's Arm","Island", "Kokjohn"),
+                   labels = c("Mallard's Arm","Island","Kokjohn")) +
+  scale_fill_manual(name = NULL, values = c("#00BA38", "#F8766D", "#619CFF")) 
+bac_all_shan_hill + facet_wrap(~Type)
+
+####NemlakeShanHill####
+ggplot(bac_asv_hill_short_nem, aes(x=Lake, y=shan, fill=Lake)) + 
+  geom_boxplot() + 
+  #geom_jitter() + 
+  theme_bw() +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 0, hjust = 0.5), 
+        panel.grid.major = element_blank()) +
+  labs(y = "Shannon Diversity Index \n(Hill Numbers)") + 
+  scale_y_continuous(limits=c(0,60), expand = c(0, 0)) + 
+  scale_x_discrete(name = NULL, limits = c("Mallard's Arm","Island", "Kokjohn"),
+                   labels = c("Mallard's Arm","Island","Kokjohn")) +
+  scale_fill_manual(name = NULL, values = c("#00BA38", "#F8766D", "#619CFF")) +
+  labs(y = "Bacterial Shannon Diversity of Nematodes\n(Hill Numbers)") 
+
+#####GLM####
+hist(log(bac_asv_hill_short_nem$shan))
+bac_nem_lake_shannon_glm <- glmmTMB(log(shan) ~ Lake + (1|nem_id), data=bac_asv_hill_short_nem)
+summary(bac_nem_lake_shannon_glm)
+Anova(bac_nem_lake_shannon_glm, ddf="Kenward-Roger")
+bac_nem_lake_shannon_resids<-residuals(bac_nem_lake_shannon_glm)
+plot(bac_nem_lake_shannon_resids)
+abline(0,0)
+simulateResiduals(bac_nem_lake_shannon_glm, plot=T)
+emmeans(bac_nem_lake_shannon_glm, pairwise~Lake, type="Response")
+
+####NemIDShanHill#####
+#bac_asv_hill_short_nem$nem_id <- factor(bac_asv_hill_short_nem$nem_id, levels=c("Tobrilus sp. group 1","Semitobrilus sp. group 1", "Neotobrilus sp. group 1"))
+bac_asv_hill_short_nem$shared <- factor(bac_asv_hill_short_nem$shared, 
+                                        levels=c("Tobrilus:Mallard","Semitobrilus:Mallard",
+                                                 "Tobrilus:Island", "Semitobrilus:Island",
+                                                 "Neotobrilus:Kokjohn"))
+
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+# Plot
+bac_nem_shan_hill <- ggplot(bac_asv_hill_short_nem, aes(x=Lake, y=shan, fill=shared)) + 
+  geom_boxplot() + 
+  theme_bw() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 0, hjust = 0.5, family = "Arial", size = 13),
+        panel.grid.major = element_blank(),
+        axis.title.y = element_blank()) + 
+  scale_y_continuous(limits=c(0,55), expand = c(0, 0)) + 
+  scale_x_discrete(name = NULL, limits = c("Mallard's Arm","Island", "Kokjohn"),
+                   labels = c("Mallard's Arm","Island","Kokjohn")) +
+  scale_fill_manual(limits = c("Tobrilus:Mallard","Semitobrilus:Mallard","Tobrilus:Island",
+                               "Semitobrilus:Island","Neotobrilus:Kokjohn"),
+                    labels = c("Tobrilus:Mallard","Semitobrilus:Mallard","Tobrilus:Island",
+                               "Semitobrilus:Island","Neotobrilus:Kokjohn"),
+                    values = c("#61EBFF", "#619CFF", "#00BA38", "#006e21", "#F8766D")) +
+  labs(fill = "Nematode Identity:Lake") 
+bac_nem_shan_hill
+
+# Save as plot
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/hill/Bacteria/Shannon/Nematode/"
+ggsave("bac_nem_shan_hill.png", plot = bac_nem_shan_hill, path = path, device='png', dpi=700)
+
+
+#####GLM####
+hist(bac_asv_hill_short_nem$shan)
+hist(log(bac_asv_hill_short_nem$shan))
+# Density plots
+ggdensity(log(bac_asv_hill_short_nem$shan))
+ggqqplot(log(bac_asv_hill_short_nem$shan))
+
+# Shapiro-Wilk for normality
+shapiro.test(bac_asv_hill_short_nem$shan)
+shapiro.test(log(bac_asv_hill_short_nem$shan)) # > 0.05 so can't reject normality
+# Log data likely to be normal
+# Check skewedness and kurtosis with Jarque-Bera
+library(tseries)
+set.seed(123)
+jarque.bera.test(bac_asv_hill_short_nem$shan)
+# Reject null hypothesis that data is normal
+# Shapiro-Wilk takes priority
+set.seed(123)
+jarque.bera.test(log(bac_asv_hill_short_nem$shan))
+# Agrees with Shapiro-Wilk; can't reject H0 that data isn't normal
+
+# GLM of shannon by nem_id
+bac_nem_id_shannon_glm <- glmmTMB(log(shan) ~ shared + (1 | Lake:Rep), data = bac_asv_hill_short_nem)
+# Check for significance
+summary(bac_nem_id_shannon_glm)
+Anova(bac_nem_id_shannon_glm, ddf="Kenward-Roger")
+
+# Check for residuals and plot
+bac_nem_id_shannon_resids <- residuals(bac_nem_id_shannon_glm)
+plot(bac_nem_id_shannon_resids)
+abline(0,0)
+simulateResiduals(bac_nem_id_shannon_glm, plot=T)
+# Check means 
+emmeans(bac_nem_id_shannon_glm, pairwise~shared, type="Response")
+
+####SedShanHill#####
+bac_sed_shan_hill <- ggplot(bac_asv_hill_short_sed, aes(x=Lake, y=shan, fill=Lake)) + 
+  geom_boxplot() + 
+  #geom_jitter() + 
+  theme_bw() +
+  theme(legend.position = "none", 
+        axis.text.x = element_text(family = "Arial", size = 14),
+        axis.title.y = element_text(family = "Arial", size = 14),
+        axis.text.y = element_text(family = "Arial", size = 14),
+        panel.grid.major = element_blank()) +
+  scale_y_continuous(limits=c(0,2600), expand = c(0, 0)) + 
+  scale_x_discrete(name = NULL, 
+                   limits = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border"),
+                   labels = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border")) +
+  scale_fill_manual(name = NULL, 
+                    values = c("#c41509", "#00BA38", "#82ba00", "#F8766D", "#619CFF")) +
+  #c("#00BA38", "#82ba00", "#F8766D", "#c41509", "#619CFF")) 
+  labs(y = "Bacterial Shannon (Hill Numbers)")
+bac_sed_shan_hill
+
+
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/hill/Bacteria/Shannon/Sediment/"
+ggsave("bac_sed_shan_hill.png", plot = bac_nem_shan_hill, path = path, device='png', dpi=700)
+
+######SedShanHillGLM####
+hist(log(bac_asv_hill_short_sed$shan))
+shapiro.test(log(bac_asv_hill_short_sed$shan)) # P > 0.05 so probably normal
+
+
+bac_sed_shannon_glm <- glmmTMB(shan ~ Lake, data = bac_asv_hill_short_sed)
+
+summary(bac_sed_shannon_glm)
+Anova(bac_sed_shannon_glm, ddf = "Kenward-Roger")
+
+
+bac_sed_shannon_resids <- residuals(bac_sed_shannon_glm)
+plot(bac_sed_shannon_resids)
+abline(0,0)
+simulateResiduals(bac_sed_shannon_glm, plot = T)
+
+emmeans(bac_sed_shannon_glm, pairwise~Lake, type = "Response")
+
+#Plot of richness Hill - nem
+ggplot(bac_asv_hill_short_nem, aes(x=Lake, y=rich, fill=Lake)) + 
+  geom_boxplot() + 
+  #geom_jitter() + 
+  theme_bw() +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 0, hjust = 0.5), 
+        panel.grid.major = element_blank()) +
+  labs(y = "Shannon Diversity Index \n(Hill Numbers)") + 
+  scale_y_continuous(limits=c(0,150), expand = c(0, 0)) + 
+  scale_x_discrete(name = NULL, limits = c("Mallard's Arm","Island", "Kokjohn"),
+                   labels = c("Mallard's Arm","Island","Kokjohn")) +
+  scale_fill_manual(name = NULL, values = c("#00BA38", "#F8766D", "#619CFF")) +
+  labs(y = "Bacterial Shannon Diversity of Nematodes\n(Hill Numbers)") 
+
+#Plot of richness hill - nem_id
+ggplot(bac_asv_hill_short_nem, aes(x=Lake, y=rich, fill=nem_id)) + 
+  geom_boxplot() + 
+  #geom_jitter() + 
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 0, hjust = 0.5), 
+        panel.grid.major = element_blank()) + 
+  scale_y_continuous(limits=c(0,150), expand = c(0, 0)) +
+  scale_x_discrete(name = NULL, limits = c("Mallard's Arm","Island","Kokjohn"), 
+                   labels = c("Mallard's Arm","Island", "Kokjohn")) +
+  scale_fill_manual(limits = c("Tobrilus sp. group 1","Semitobrilus sp. group 1","Neotobrilus sp. group 1"),
+                    labels = c("Tobrilus sp. group 1","Semitobrilus sp. group 1","Neotobrilus sp. group 1"),
+                    values = c("#619CFF", "#00BA38", "#F8766D")) +
+  labs(y = "Bacterial Shannon Diversity of Nematodes\n(Hill Numbers)", fill = "Nematode Identity")
+
+#Plot of Shannon Hill - sed
+ggplot(bac_asv_hill_short_sed, aes(x=Lake, y=rich, fill=Lake)) + 
+  geom_boxplot() + 
+  #geom_jitter() + 
+  theme_bw() +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 0, hjust = 0.5), 
+        panel.grid.major = element_blank()) +
+  labs(y = "Shannon Diversity Index \n(Hill Numbers)") + 
+  scale_y_continuous(limits=c(0,17000), expand = c(0, 0)) + 
+  scale_x_discrete(name = NULL, limits = c("Mallard's Arm","Island", "Kokjohn"),
+                   labels = c("Mallard's Arm","Island","Kokjohn")) +
+  scale_fill_manual(name = NULL, values = c("#00BA38", "#F8766D", "#619CFF")) +
+  labs(y = "Bacterial Shannon Diversity of Sediment\n(Hill Numbers)")
+
+
+####Faith Hill####
+bac_faith_hill <- hill_phylo(dat3t2, bac_tree, q = 0)
+bac_faith_hill_pd <- cbind(bac_alpha_stat, bac_faith_hill)
+save.image("bac_faith.RData")
+
+
+# No zeroes and no NA
+#ac_faith_hill_pd <- bac_faith_hill_pd %>% 
+ # dplyr::filter(bac_faith_hill > 0.00000)
+
+bac_faith_hill_pd$facet = factor(bac_faith_hill_pd$Type, levels = c("Sediment", "Nematode"))
+
+
+#####All####
+bac_faith_hill_pd_boxplot <- ggplot(bac_faith_hill_pd, aes(x=Lake, y=bac_faith_hill, fill=Lake)) + 
+  geom_boxplot() + 
+  theme_bw() +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 0, hjust = 0.5), 
+        panel.grid.major = element_blank()) +
+  scale_x_discrete(name = NULL, limits = c("Mallard's Arm","Island","Kokjohn"), 
+                   labels = c("Mallard's Arm","Island", "Kokjohn")) +
+  scale_fill_manual(name = "Lake", values = c("#00BA38", "#F8766D", "#619CFF")) +
+  labs(y = "Shannon Diversity") +
+  labs(x="Lake", y="Faith's PD") + 
+  scale_y_continuous(limits=c(0,900), expand = c(0, 0))
+bac_faith_hill_pd_boxplot + facet_wrap(~facet)
+
+######GLM####
+hist(log(bac_faith_hill_pd$bac_faith_hill))
+shapiro.test(log(bac_faith_hill_pd$bac_faith_hill))
+
+bac_all_lake_faith_glm <- glmmTMB(bac_faith_hill ~ Type, 
+                                  data = bac_faith_hill_pd,
+                                  family = Gamma(link = "log"))
+# Summary
+summary(bac_all_lake_faith_glm)
+Anova(bac_all_lake_faith_glm, ddf="Kenward-Roger")
+# Residual plotting
+bac_all_lake_faith_glm <- residuals(bac_all_lake_faith_glm)
+plot(bac_all_lake_faith_glm)
+abline(0,0)
+simulateResiduals(bac_all_lake_faith_glm, plot = T)
+# Contrasts
+emmeans(bac_all_lake_faith_glm, pairwise~Type, type="Response")
+
+#####NemLake####
+bac_faith_hill_pd_nem <- bac_faith_hill_pd %>% dplyr::filter(Type == "Nematode")
+
+bac_faith_hill_pd_nem_boxplot <- ggplot(bac_faith_hill_pd_nem, aes(x=Lake, y=bac_faith_hill, fill=Lake)) + 
+  geom_boxplot(width=0.6) + 
+  theme_bw() +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 0, hjust = 0.5), 
+        panel.grid.major = element_blank()) +
+  scale_x_discrete(name = NULL, limits = c("Mallard's Arm","Island","Kokjohn"), 
+                   labels = c("Mallard's Arm","Island", "Kokjohn")) +
+  scale_fill_manual(name = "Lake", values = c("#00BA38", "#F8766D", "#619CFF")) +
+  labs(y = "Shannon Diversity") +
+  labs(x="Lake", y="Faith's PD") + 
+  scale_y_continuous(limits=c(0,40), expand = c(0, 0))
+bac_faith_hill_pd_nem_boxplot
+
+######GLM####
+hist(log(bac_faith_hill_pd_nem$bac_faith_hill))
+bac_nem_lake_faith_glm <- glmmTMB(log(bac_faith_hill) ~ Lake + (1|nem_id), data=bac_faith_hill_pd_nem)
+summary(bac_nem_lake_faith_glm)
+Anova(bac_nem_lake_faith_glm, ddf="Kenward-Roger")
+bac_nem_lake_faith_resids <- residuals(bac_nem_lake_faith_glm)
+plot(bac_nem_lake_faith_resids)
+abline(0,0)
+simulateResiduals(bac_nem_lake_faith_glm, plot=T)
+emmeans(bac_nem_lake_faith_glm, pairwise~Lake, type="Response")
+
+#####Nem_id####
+bac_faith_hill_pd_nem <- bac_faith_hill_pd %>% 
+  dplyr::filter(Type == "Nematode" & 
+                  nem_id != "none" &
+                  nem_id != "Semitobrilus sp. group 2" &
+                  shared != "Semitobrilus:Island")
+
+
+#bac_faith_hill_pd_nem$nem_id <- factor(bac_faith_hill_pd_nem$nem_id, levels=c("Tobrilus sp. group 1","Semitobrilus sp. group 1","Neotobrilus sp. group 1"))
+bac_faith_hill_pd_nem$shared <- factor(bac_faith_hill_pd_nem$shared,
+                                       levels=c("Tobrilus:Mallard","Semitobrilus:Mallard",
+                                                "Tobrilus:Island", "Semitobrilus:Island",
+                                                "Neotobrilus:Kokjohn"))
+bac_faith_hill_pd_nem_id_boxplot <- 
+  ggplot(bac_faith_hill_pd_nem, aes(x=Lake, y=bac_faith_hill, fill=shared)) + 
+  geom_boxplot() + 
+  theme_bw() +
+  theme(legend.position = "none", axis.title.y = element_blank(),
+        axis.text.x = element_text(angle = 0, hjust = 0.5), 
+        panel.grid.major = element_blank()) +
+  scale_y_continuous(limits=c(0,40), expand = c(0, 0)) +
+  scale_x_discrete(name = NULL, limits = c("Mallard's Arm","Island", "Kokjohn"),
+                   labels = c("Mallard's Arm","Island","Kokjohn")) +
+  scale_fill_manual(limits = c("Tobrilus:Mallard","Semitobrilus:Mallard","Tobrilus:Island",
+                               "Semitobrilus:Island","Neotobrilus:Kokjohn"),
+                    labels = c("Tobrilus:Mallard","Semitobrilus:Mallard","Tobrilus:Island",
+                               "Semitobrilus:Island","Neotobrilus:Kokjohn"),
+                    values = c("#61EBFF", "#619CFF", "#00BA38", "#006e21", "#F8766D")) #+
+  #labs(y = "Bacterial Shannon Diversity of Nematodes\n(Hill Numbers)", fill = "Nematode Identity:Lake") 
+bac_faith_hill_pd_nem_id_boxplot
+
+######GLM####
+library(ggpubr)
+#Check normality
+hist(bac_faith_hill_pd_nem$bac_faith_hill)
+hist(log(bac_faith_hill_pd_nem$bac_faith_hill)) # Looks good so far
+
+# Density plots
+ggdensity(log(bac_faith_hill_pd_nem$bac_faith_hill))
+ggqqplot(log(bac_faith_hill_pd_nem$bac_faith_hill))
+
+# Shapiro-Wilk for normality
+shapiro.test(bac_faith_hill_pd_nem$bac_faith_hill)
+#shapiro.test(log(bac_faith_hill_pd_nem$bac_faith_hill)) # > 0.05 so can't reject normality
+# Log data likely to be normal
+# Check skewedness and kurtosis with Jarque-Bera
+library(tseries)
+set.seed(123)
+jarque.bera.test(bac_faith_hill_pd_nem$bac_faith_hill)
+# Reject null hypothesis that data is normal
+# Shapiro-Wilk takes priority
+set.seed(123)
+jarque.bera.test(log(bac_faith_hill_pd_nem$bac_faith_hill))
+
+#use the shared column, which consists of both nem_id and lake
+bac_nem_id_faith_glm <- glmmTMB(bac_faith_hill ~ shared + (1 | Lake:Rep), data=bac_faith_hill_pd_nem, tweedie())
+summary(bac_nem_id_faith_glm)
+Anova(bac_nem_id_faith_glm, ddf="Kenward-Roger")
+
+bac_nem_id_faith_resids <- residuals(bac_nem_id_faith_glm)
+plot(bac_nem_id_faith_resids)
+simulateResiduals(bac_nem_id_faith_glm, plot=T)
+emmeans(bac_nem_id_faith_glm, pairwise~shared, type="Response")
+
+#####Sediment####
+bac_faith_hill_pd_sed <- bac_faith_hill_pd %>% dplyr::filter(Type == "Sediment")
+
+
+
+bac_faith_hill_pd_sed_boxplot <- ggplot(bac_faith_hill_pd_sed, aes(x=Lake, y=bac_faith_hill, fill=Lake)) + 
+  geom_boxplot() + 
+  theme_bw() +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 0, hjust = 0.5), 
+        panel.grid.major = element_blank()) +
+  scale_x_discrete(name = NULL, limits = c("Mallard's Arm","Island","Kokjohn"), 
+                   labels = c("Mallard's Arm","Island", "Kokjohn")) +
+  scale_fill_manual(name = "Lake", values = c("#00BA38", "#F8766D", "#619CFF")) +
+  labs(y = "Shannon Diversity") +
+  labs(x="Lake", y="Faith's PD") + 
+  scale_y_continuous(limits=c(0,1000), expand = c(0, 0))
+bac_faith_hill_pd_sed_boxplot
+
+######GLM####
+hist(bac_faith_hill_pd_sed$bac_faith_hill)
+shapiro.test(bac_faith_hill_pd_sed$bac_faith_hill)
+#Check normality
+ggdensity(bac_faith_hill_pd_sed$bac_faith_hill)
+ggqqplot(bac_faith_hill_pd_sed$bac_faith_hill)
+#use the shared column, which consists of both nem_id and lake
+bac_sed_faith_glm <- glmmTMB(bac_faith_hill ~ Lake, data = bac_faith_hill_pd_sed)
+summary(bac_sed_faith_glm)
+Anova(bac_sed_faith_glm, ddf="Kenward-Roger")
+
+bac_sed_faith_resids <- residuals(bac_sed_faith_glm)
+plot(bac_sed_faith_resids)
+abline(0,0)
+simulateResiduals(bac_sed_faith_glm, plot = T)
+
+emmeans(bac_sed_faith_glm, pairwise~Lake, type = "Response")
+
+
+
+
+###Microeco####
+library(MiscMetabar)
+library(microeco)
+library(file2meco)
+library(phyloseq)
+library(FSA) # for Dunn
+
+######Nematode####v
+bacasv_nem_id <- bacasv_nem_id %>% ps_filter(shared != "Semitobrilus:Island" &
+                                               shared != "Semitobrilus2:Island")
+bacasv_nem_id <- clean_pq(bacasv_nem_id)
+bacasv_nem_id@sam_data$shared <- as.factor(bacasv_nem_id@sam_data$shared)
+bac_nem_microeco <- phyloseq2meco(bacasv_nem_id)
+
+# Either c__ or f__ or g__ depending on class or family or genus
+bac_nem_microeco$tax_table$Genus[grepl("^g__$", bac_nem_microeco$tax_table$Genus)] <- "Unclassified"
+bac_nem_microeco$tax_table$Class[grepl("^c__$", bac_nem_microeco$tax_table$Class)] <- "Unclassified"
+bac_nem_microeco$tax_table$Family[grepl("^f__$", bac_nem_microeco$tax_table$Family)] <- "Unclassified"
+# must use cal_abund to recalculate the abundance
+bac_nem_microeco$cal_abund()
+
+# Examine Kruskal-Wallis before changing to unclassified
+bac_nem_t1 <- trans_diff$new(dataset = bac_nem_microeco, 
+                             method = "KW", 
+                             group = "shared",
+                             p_adjust_method = "none", 
+                             alpha = 0.05, 
+                             taxa_level = "Phylum")
+# View table
+View(bac_nem_t1$res_diff)
+write.csv(bac_nem_t1$res_diff, file = "bac_nem_phylum_kw.csv", row.names = F)
+
+
+# Dunn
+bac_nem_phylum_dunn <- trans_diff$new(dataset = bac_nem_microeco, 
+                                      method = "KW_dunn",
+                                      KW_dunn_letter = FALSE,
+                                      #p_adjust_method = "none"
+                                      group = "shared", 
+                                      alpha = 0.05,
+                                      taxa_level = "Phylum") # Change to taxa of interest)
+
+View(bac_nem_phylum_dunn$res_diff)
+write.csv(bac_nem_phylum_dunn$res_diff, file = "bac_nem_phylum_kw_dunn.csv", row.names = F)
+
+
+
+
+
+# Dunn
+bac_nem_t2 <- trans_diff$new(dataset = bac_nem_microeco,
+                             method = "KW_dunn",
+                             group = "shared", 
+                             alpha = 0.05, 
+                             taxa_level = "Family")
+View(bac_nem_t2$res_diff)
+
+
+######DunnPhylum####
+library(MiscMetabar)
+library(data.table)
+library(forcats)
+library(microViz)
+library(mia)
+library(miaViz)
+# DUNN TEST BEFORE ADDING TONS OF UNKNOWNS
+bac_nem_phylum_dunn <- trans_diff$new(dataset = bac_nem_microeco, 
+                                      taxa_level = "Phylum", 
+                                      method = "KW_dunn",
+                                      KW_dunn_letter = FALSE,
+                                      #p_adjust_method = "none", # Only use for Dunn
+                                      group = "shared", 
+                                      alpha = 0.05)
+View(bac_nem_phylum_dunn$res_diff)
+
+write.csv(bac_nem_phylum_dunn$res_diff, file = "bac_nem_phylum_kw_dunn.csv", row.names = F)
+
+# For statistical tests, remove any unclassified taxa
+bac_nem_asv_rel <- clean_pq(bacasv_nem_id)
+bac_nem_asv_rel <- transform_sample_counts(bac_nem_asv_rel, function(x) x / sum(x))
+bac_nem_asv_rel_phylum <- tax_glom(bac_nem_asv_rel, taxrank = "Phylum")
+bac_nem_asv_rel_phylum_data <- data.table(psmelt(bac_nem_asv_rel_phylum))
+bac_nem_asv_rel_phylum_data %>% 
+  group_by(shared) %>% 
+  summarize(Abundance=mean(Abundance,na.rm = T))
+# Statistical testing
+bac_nem_asv_rel_phylum_data$shared <- as.factor(bac_nem_asv_rel_phylum_data$shared)
+# Example: testing by Group
+bac_nem_asv_rel_phylum_results <- bac_nem_asv_rel_phylum_data %>%
+  group_by(Phylum) %>%
+  summarise(p_value = kruskal.test(Abundance ~ shared, data = cur_data())$p.value)
+View(bac_nem_asv_rel_phylum_results)
+# Dunn with rstatix package
+library(rstatix)
+bac_nem_rel_dunn_comp <- bac_nem_asv_rel_phylum_data %>%
+  dplyr::group_by(Phylum) %>%
+  dunn_test(Abundance~shared)
+View(bac_nem_rel_dunn_comp)
+write.csv(bac_nem_rel_dunn_comp, file = "bac_nem_phylyum_dunn.csv", row.names = F)
+
+######DunnClass####
+bac_nem_asv_rel <- clean_pq(bacasv_nem_id)
+bac_nem_asv_rel <- transform_sample_counts(bac_nem_asv_rel, function(x) x / sum(x))
+bac_nem_asv_rel_class <- tax_glom(bac_nem_asv_rel, taxrank = "Class")
+bac_nem_asv_rel_class_data <- data.table(psmelt(bac_nem_asv_rel_class))
+bac_nem_asv_rel_class_data %>% 
+  group_by(shared) %>% 
+  summarize(Abundance = mean(Abundance, na.rm = T))
+
+# Statistical testing
+bac_nem_asv_rel_class_data$shared <- as.factor(bac_nem_asv_rel_class_data$shared)
+# Example: testing by Group
+bac_nem_asv_rel_class_results <- bac_nem_asv_rel_class_data %>%
+  group_by(Class) %>%
+  summarise(p_value = kruskal.test(Abundance ~ shared, data = cur_data())$p.value)
+
+library(rstatix)
+bac_nem_rel_dunn_class_comp <- bac_nem_asv_rel_class_data %>%
+  dplyr::group_by(Class) %>%
+  dunn_test(Abundance~shared)
+View(bac_nem_rel_dunn_class_comp)
+write.csv(bac_nem_rel_dunn_comp, file = "bac_nem_phylyum_dunn.csv", row.names = F)
+
+######DunnGenus####
+bac_nem_asv_rel <- clean_pq(bacasv_nem_id)
+bac_nem_asv_rel <- transform_sample_counts(bac_nem_asv_rel, function(x) x / sum(x))
+bac_nem_asv_rel_genus <- tax_glom(bac_nem_asv_rel, taxrank = "Genus")
+bac_nem_asv_rel_genus_data <- data.table(psmelt(bac_nem_asv_rel_genus))
+bac_nem_asv_rel_genus_data %>% 
+  group_by(shared) %>% 
+  summarize(Abundance = mean(Abundance, na.rm = T))
+
+# Statistical testing
+bac_nem_asv_rel_genus_data$shared <- as.factor(bac_nem_asv_rel_genus_data$shared)
+# Example: testing by Group
+bac_nem_asv_rel_genus_results <- bac_nem_asv_rel_genus_data %>%
+  group_by(Genus) %>%
+  summarise(p_value = kruskal.test(Abundance ~ shared, data = cur_data())$p.value)
+
+library(rstatix)
+bac_nem_rel_dunn_genus_comp <- bac_nem_asv_rel_genus_data %>%
+  dplyr::group_by(Genus) %>%
+  dunn_test(Abundance~shared)
+View(bac_nem_rel_dunn_genus_comp)
+write.csv(bac_nem_rel_dunn_genus_comp, file = "bac_nem_genus_dunn.csv", row.names = F)
+
+
+######Plot####
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+bac_nem_microeco$sample_table$Group %>% factor(., levels = c("Tobrilus:Mallard", 
+                                                             "Semitobrilus:Mallard",
+                                                             "Tobrilus:Island", 
+                                                             "Semitobrilus:Island", 
+                                                             "Neotobrilus:Kokjohn"))
+
+bac_nem_rel <- trans_abund$new(dataset = bac_nem_microeco, 
+                               taxrank = "Genus", 
+                               ntaxa = 1000000, 
+                               groupmean = "shared", 
+                               show = 0.01) # Only for taxa > 1%
+bac_nem_rel$data_abund[is.na(bac_nem_rel$data_abund)] <- 0
+bac_nem_rel$data_abund <- bac_nem_rel$data_abund %>% arrange(Sample, desc(Abundance))
+# View abundance of taxa
+View(bac_nem_rel$data_abund)
+# Re-order factors
+bac_nem_rel_plot <- bac_nem_rel$plot_bar(order_x = c("Tobrilus:Mallard", 
+                                                     "Semitobrilus:Mallard",
+                                                     "Tobrilus:Island", 
+                                                     "Semitobrilus:Island", 
+                                                     "Neotobrilus:Kokjohn"))
+#bac_nem_rel_plot
+# Full plot
+bac_nem_rel_abun_new <- bac_nem_rel_plot + 
+  theme_classic2() +
+  labs(y = "Bacterial Relative Abundance") +
+  theme(legend.justification = "top",
+        legend.box = "vertical",
+        #axis.text.x = element_text(angle = 0, hjust = 0.5, 
+        #                           family = "Arial", size = 10.2),
+        axis.text.x = element_blank(),
+        axis.title.x = element_blank(),
+        axis.title.y = element_text(family = "Arial", size = 14),
+        legend.text = element_text(family = "Arial", size = 14),
+        legend.title = element_text(family = "Arial", size = 14),
+        panel.grid.major = element_blank()) 
+bac_nem_rel_abun_new
+# Save images
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/rel_abun"
+ggsave("bac_nem_rel_abun_family_2.png", plot = bac_nem_rel_abun_new, path = path, device='png', dpi=700)
+
+######Cyanobacteria####
+bac_cyan_microeco <- phyloseq2meco(bacasv_nem_id)
+bac_cyan_microeco$tax_table <- bac_nem_microeco$tax_table %>% base::subset(Phylum == "p__Cyanobacteria")
+bac_nem_cyan <- trans_abund$new(dataset = bac_cyan_microeco, taxrank = "Order", 
+                               groupmean = "shared") # Only for taxa > 1%
+#bac_nem_cyan$data_abund[is.na(bac_nem_rel$data_abund)] <- 0
+# Re-order factors
+bac_nem_cyan_plot <- bac_nem_cyan$plot_bar(order_x = c("Tobrilus:Mallard", "Semitobrilus:Mallard",
+                                                     "Tobrilus:Island", "Semitobrilus:Island", 
+                                                     "Neotobrilus:Kokjohn"))
+bac_nem_cyan_plot
+
+# Stats
+bac_nem_cyan_t1 <- trans_diff$new(dataset = bac_cyan_microeco, method = "KW", group = "shared", 
+                             alpha = 0.05, taxa_level = "Order")
+bac_nem_cyan_t1$group_order
+
+bac_nem_rel_plot <- bac_nem_t1$plot_diff_bar()
+bac_nem_rel_plot + 
+View(bac_nem_t1$res_diff)
+
+######All####
+bacasv_all <- bacasv_all %>% 
+  ps_filter(nem_id != "Semitobrilus sp. group 2" &
+              shared != "Semitobrilus:Island") # remove Semitobrilus:Island
+bacasv_rel <- clean_pq(bacasv_all)
+
+
+# Microeco object
+bac_all_microeco <- phyloseq2meco(bacasv_rel)
+
+# Make grouping variable since plot_bar does not have a group function
+bac_all_microeco$sample_table$Group <- ifelse(bac_all_microeco$sample_table$Type == "Nematode", 
+                                              bac_all_microeco$sample_table$shared, 
+                                              bac_all_microeco$sample_table$Lake)
+bac_all_microeco$sample_table <- bac_all_microeco$sample_table %>% 
+  dplyr::filter(Group != "none")
+# Add unknowns
+# Either c__ or f__ depending on class or family; keep unknowns
+bac_all_microeco$tax_table$Class[grepl("^c__$", bac_all_microeco$tax_table$Class)] <- "Unclassified"
+bac_all_microeco$tax_table$Family[grepl("^f__$", bac_all_microeco$tax_table$Family)] <- "Unclassified"
+bac_all_microeco$tax_table$Genus[grepl("^g__$", bac_all_microeco$tax_table$Genus)] <- "Unclassified"
+# must use cal_abund to recalculate the abundance
+bac_all_microeco$cal_abund()
+
+# Main abundance object
+bac_all_rel <- trans_abund$new(dataset = bac_all_microeco, 
+                               taxrank = "Genus", 
+                               ntaxa = 1009900, 
+                               groupmean = "Group", 
+                               show = 0.01) # Only for taxa > 1%
+View(bac_all_rel$data_abund)
+# Sort these damn things
+
+#bac_all_rel$data_abund <- factor(bac_all_rel$data_abund, levels = bac_all_rel$data_abund$Sample)
+# Re-order factors
+#write.csv(bac_all_rel$data_abund, "bac_all_rel_abun.csv")
+#bac_all_rel_plot <- bac_all_rel$plot_bar(facet = c("Type", "Lake", "shared"))
+bac_all_rel_plot <- bac_all_rel$plot_bar(order_x = c("Mallard's Arm", 
+                                                     "Island", 
+                                                     "Goose",
+                                                     "Kokjohn",
+                                                     "Border", 
+                                                     "Tobrilus:Mallard", 
+                                                     "Semitobrilus:Mallard",
+                                                     "Tobrilus:Island", 
+                                                     "Semitobrilus:Island", 
+                                                     "Neotobrilus:Kokjohn"))
+######Plot####
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+
+bac_all_rel_plot_full <- bac_all_rel_plot + 
+  theme_classic2() +
+  labs(y = "Bacterial Relative Abundance") +
+  theme(legend.position = "right", # or "right"
+        #axis.text.x = element_text(angle = 0, hjust = 0.5, 
+        #                           family = "Arial", size = 10.2),
+        axis.text.x = element_text(family = "Arial", size = 14),
+        axis.title.x = element_blank(),
+        axis.title.y = element_text(family = "Arial", size = 16),
+        legend.text = element_text(family = "Arial", size = 14),
+        legend.title = element_text(family = "Arial", size = 14),
+        panel.grid.major = element_blank())
+bac_all_rel_plot_full 
+
+
+# Save to folder
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/rel_abun"
+ggsave("genus.png", 
+       plot = bac_all_rel_plot_full, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       units = "px", 
+       height = 4000, 
+       width = 7000)
+
+
+
+# Full plot
+bac_all_rel_abun_new <- bac_all_rel_plot + 
+  theme_classic2() +
+  facet_wrap(~Lake)
+  labs(y = "Bacterial Relative Abundance") +
+  theme(legend.position = "right",
+        #axis.text.x = element_text(angle = 0, hjust = 0.5, 
+        #                           family = "Arial", size = 10.2),
+        axis.text.x = element_blank(),
+        axis.title.x = element_blank(),
+        axis.title.y = element_text(family = "Arial", size = 14),
+        panel.grid.major = element_blank())
+bac_nem_rel_abun_new
+
+######Sediment####
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+bac_sed_microeco <- phyloseq2meco(bacasv_sed)
+#bac_sed_microeco_df <- as.data.frame(bac_sed_microeco$tax_table$Genus)
+# Examine Kruskal-Wallis before changing to unclassified
+
+
+######Kruskal-Wallis####
+bac_sed_t1 <- trans_diff$new(dataset = bac_sed_microeco, 
+                             taxa_level = "Class", 
+                             method = "KW",
+                             #KW_dunn_letter = FALSE,
+                             p_adjust_method = "none", # Only use p-value adjustment for Dunn
+                             group = "Lake", 
+                             alpha = 0.05)
+View(bac_sed_t1$res_diff)
+write.csv(bac_sed_t1$res_diff, file = "bac_sed_class_kw_all_lakes.csv", row.names = F)
+
+bac_sed_dunn <- trans_diff$new(dataset = bac_sed_microeco, 
+                             taxa_level = "Class", 
+                             method = "KW_dunn",
+                             KW_dunn_letter = FALSE,
+                             #p_adjust_method = "none", # Only use for Dunn
+                             group = "Lake", 
+                             alpha = 0.05)
+View(bac_sed_dunn$res_diff)
+write.csv(bac_sed_dunn$res_diff, file = "bac_sed_class_kw_dunn.csv", row.names = F)
+
+
+# Either c__ or f__ or g__ depending on class or family or genus
+bac_sed_microeco$tax_table$Class[grepl("^c__$", bac_sed_microeco$tax_table$Class)] <- "Unknown"
+# must use cal_abund to recalculate the abundance
+bac_sed_microeco$cal_abund()
+#bac_sed_t1 <- trans_abund$new(dataset = bac_sed_microeco, taxrank = "Phylum", ntaxa = 42)
+
+
+######Dunn####
+library(MiscMetabar)
+library(data.table)
+bac_sed_asv_rel <- clean_pq(bacasv_sed)
+bac_sed_asv_rel <- transform_sample_counts(bac_sed_asv_rel, function(x) x / sum(x))
+bac_sed_asv_rel <- tax_glom(bac_sed_asv_rel, taxrank = "Genus")
+
+bac_sed_asv_rel_data <- data.table(psmelt(bac_sed_asv_rel))
+#bac_sed_asv_rel_genus_data$Genus[bac_sed_asv_rel_genus_data$Genus == "" | is.na(bac_sed_asv_rel_genus_data$Genus)] <- "Unknown"
+# Statistical testing
+# Example: testing by Group
+bac_sed_asv_rel_results <- bac_sed_asv_rel_data %>%
+  group_by(Genus) %>%
+  summarise(p_value = kruskal.test(Abundance ~ Lake, data = cur_data())$p.value)
+View(bac_sed_asv_rel_results)
+# Dunn
+library(rstatix)
+bac_sed_rel_dunn_comp <- dunn_test(bac_sed_asv_rel_data, Abundance~Lake)
+
+bac_sed_rel_dunn_comp <- bac_sed_asv_rel_data %>%
+  dplyr::group_by(Genus) %>%
+  dunn_test(Abundance~Lake)
+View(bac_sed_rel_dunn_comp)
+write.csv(bac_sed_rel_dunn_comp, file = "bac_sed_genus_dunn.csv", row.names = F)
+
+
+# Relative abundance
+# Either c__ or f__ depending on class or family; keep unknowns
+bac_sed_microeco$tax_table$Phylum[grepl("^p__$", bac_sed_microeco$tax_table$Phylum)] <- "Unclassified"
+# must use cal_abund to recalculate the abundance
+bac_sed_microeco$cal_abund()
+
+
+######trans_abund####
+bac_sed_rel <- trans_abund$new(dataset = bac_sed_microeco, 
+                               taxrank = "Class", 
+                               ntaxa = 100000, 
+                               groupmean = "Lake", 
+                               show = 0.01) # Only for taxa >1%
+                               #delete_taxonomy_lineage = F) # Consider only if comparing unknown genera
+View(bac_sed_rel$data_abund)
+# Dunn
+bac_sed_rel_df <- bac_sed_rel$data_abund
+#bac_sed_rel_df$Lake <- bac_sed_microeco$sample_table$Lake
+library(tidyr)
+bac_sed_rel_df_abund_long <- bac_sed_rel_df %>%
+  pivot_longer(cols = -Sample, names_to = "Taxon", values_to = "Abundance")
+bac_sed_rel_df_abund_long <- bac_sed_rel_df %>%
+  dplyr::select(-Taxonomy, -Sample, -N, -SD, -SE, -all_mean_abund) %>%       # drop non-abundance columns
+  pivot_longer(
+    cols = -Lake,                # pivot all taxa columns
+    names_to = "Taxon",
+    values_to = "Abundance"
+  )
+
+# Dunn
+library(rstatix)
+bac_sed_rel_dunn_comp <- bac_sed_rel$data_abund %>%
+  dplyr::group_by(Taxonomy) %>%
+  dunn_test(Abundance~Sample)
+View(bac_sed_rel_dunn_comp)
+
+
+# Re-order factors
+bac_sed_rel_plot <- bac_sed_rel$plot_bar(order_x = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border"))
+# See which class/family/genera are most abundant
+View(bac_sed_rel$data_abund)
+
+######Plot####
+bac_sed_rel_abun_new <- bac_sed_rel_plot + 
+  theme_classic2() +
+  labs(y = "Bacterial Relative Abundance") +
+  theme(legend.position = "right",
+        #axis.text.x = element_text(angle = 0, hjust = 0.5, 
+        #                          family = "Arial", size = 10.2),
+        axis.text.x = element_blank(),
+        axis.title.x = element_blank(),
+        axis.title.y = element_text(family = "Arial", size = 14),
+        panel.grid.major = element_blank())
+bac_sed_rel_abun_new
+
+# Save images
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/rel_abun"
+ggsave("bac_sed_rel_abun_new.png", plot = bac_sed_rel_abun_new, path = path, device='png', dpi=700)
+
+library(rstatix)
+library(data.table)
+bac_sed_asv_rel <- transform_sample_counts(bacasv_sed, function(x) x / sum(x))
+bac_sed_asv_rel_phylum <- tax_glom(bac_sed_asv_rel, taxrank="Phylum")
+bac_sed_asv_rel_phylum_data <- data.table(psmelt(bac_sed_asv_rel_phylum))
+bac_sed_asv_rel_phylum_data %>% 
+  group_by(Lake) %>% 
+  summarize(Abundance=mean(Abundance, na.rm=T))
+# Dunn
+bac_sed_rel_dunn_comp <- bac_sed_asv_rel_phylum_data %>%
+  dplyr::group_by(Phylum) %>%
+  dunn_test(Abundance~Lake)
+View(bac_sed_rel_dunn_comp)
+######Firmicutes####
+bac_firm_microeco <- phyloseq2meco(bacasv_sed)
+bac_firm_microeco$tax_table <- bac_firm_microeco$tax_table %>% base::subset(Phylum == "p__Firmicutes")
+bac_sed_firm <- trans_abund$new(dataset = bac_firm_microeco, taxrank = "Order", 
+                                groupmean = "Lake") # Only for taxa > 1%
+#bac_nem_cyan$data_abund[is.na(bac_nem_rel$data_abund)] <- 0
+# Re-order factors
+bac_sed_firm_plot <- bac_sed_firm$plot_bar(order_x = c("Mallard's Arm", "Island", "Kokjohn"))
+bac_sed_firm_plot
+
+# Stats
+bac_sed_firm_t1 <- trans_diff$new(dataset = bac_firm_microeco, method = "KW", group = "Lake", 
+                                  alpha = 0.05, taxa_level = "Order")
+View(bac_sed_firm_t1$res_diff)
+
+
+####Venn####
+######All####
+library(MiscMetabar)
+library(microeco)
+library(file2meco)
+library(phyloseq)
+bacasv_rel <- clean_pq(bacasv_all)
+bacasv_rel <- bacasv_rel %>% ps_filter(Lake != "Border" & Lake != "Goose")
+bacasv_rel <- bacasv_rel %>% ps_filter(nem_id != "Semitobrilus sp. group 2" & shared != "Semitobrilus:Island")
+bac_all_microeco <- phyloseq2meco(bacasv_rel)
+
+#######Plot######
+bac_all_microeco_tmp <- bac_all_microeco$merge_samples("Type")
+bac_all_venn <- trans_venn$new(bac_all_microeco_tmp, ratio = "seqratio")
+bac_all_venn_plot <- bac_all_venn$plot_venn(text_size = 5.5)
+bac_all_venn_plot
+
+# Path and save
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/figures_and_tables/supp_fig1"
+ggsave("bac_all_venn.png", 
+       plot = bac_all_venn_plot,
+       path = path, 
+       device = 'png', 
+       dpi = 700)
+
+
+# Include Border and Goose as separate categories
+bacasv_rel_border_goose <- clean_pq(bacasv_all)
+bacasv_rel_border_goose <- bacasv_rel_border_goose %>% ps_filter(Lake == "Border" |
+                                                                   Lake == "Goose" |
+                                                                   shared != "Semitobrilus2:Island" |
+                                                                   shared != "Semitobrilus:Island" &
+                                                                   shared != "none")
+
+# Microeco
+bac_all_microeco_border_goose <- phyloseq2meco(bacasv_rel_border_goose)
+bac_all_microeco_border_goose_tmp <- bac_all_microeco_border_goose$merge_samples("Type")
+bac_all_venn_border_goose <- trans_venn$new(bac_all_microeco_border_goose_tmp, ratio = "seqratio")
+bac_all_venn_border_goose_plot <- bac_all_venn_border_goose$plot_venn(text_size = 5.5)
+bac_all_venn_border_goose_plot
+
+# Which nematode ASVs are unique
+bac_all_diff <- as.data.frame(setdiff(bac_all_venn$data_details$Nematode, 
+                                      bac_all_venn$data_details$Sediment))
+View(bac_all_diff)
+
+######Sediment####
+bacasv_sed <- clean_pq(bacasv_sed)
+bacasv_sed <- bacasv_sed %>% ps_filter(Lake != "Border" & Lake != "Goose")
+bac_sed_microeco <- phyloseq2meco(bacasv_sed)
+# sed venn
+bac_sed_microeco_tmp <- bac_sed_microeco$merge_samples("Lake")
+bac_sed_venn <- trans_venn$new(bac_sed_microeco_tmp, ratio = "seqratio")
+bac_sed_venn$plot_venn()
+
+
+
+#####ALDEx2_kw/ANCOMBC####
+######Nematode####
+library(ALDEx2)
+# Clean ps objects
+# For Tobrilids, make sure there are only samples with nematode ID
+bacasv_nem_id <- bacasv_all %>% ps_filter(Type == "Nematode" & 
+                                            nem_id != "none" & 
+                                            nem_id != "Semitobrilus sp. group 2")
+
+bacasv_nem_id <- clean_pq(bacasv_nem_id)
+# You really may want to remove Semitobrilus:Island
+bacasv_nem_id_no_semitobrilus_island <- bacasv_nem_id %>% ps_filter(shared != "Semitobrilus:Island")
+# Microeco object from phyloseq object
+bac_nem_microeco <- phyloseq2meco(bacasv_nem_id)
+# Examine Kruskal-Wallis before changing to unclassified
+bac_nem_t1 <- trans_diff$new(dataset = bac_nem_microeco, 
+                             method = "DESeq2", 
+                             group = "shared", # Check enrichment by source sediment
+                             #p_adjust_method = "none", # Need it siunce we're doing multiple comparisons
+                             alpha = 0.05, 
+                             taxa_level = "Phylum")
+# View table
+# Cyanobacteria for Phylum for adjusted p-value
+# Cyanobacteriia for class for adjusted p-valuie
+
+View(bac_nem_t1$res_diff)
+
+
+#####DESeq2####
+library(DESeq2)
+# Sediment
+bac_sed_dds <- phyloseq_to_deseq2(bacasv_sed, ~ Lake)
+bac_sed_dds <- estimateSizeFactors(bac_sed_dds, type = "poscounts")
+# Add a pseudocount of 1
+#estimateSizeFactors(bac_sed_dds, type = 'iterate')
+bac_sed_dds = DESeq(bac_sed_dds, test = "Wald", fitType = "parametric")
+# Add condition
+bac_sed_dds$condition <- factor(bac_sed_dds$Lake, levels = c("Mallard's Arm", "Island", "Goose",
+                                                             "Kokjohn", "Border"))
+# results
+bac_sed_dds_res = results(bac_sed_dds, cooksCutoff = FALSE, contrast = c("Lake", "Mallard's Arm", "Island", 
+                                                                         "Goose","Kokjohn", "Border"))
+alpha = 0.01
+bac_sed_dds_sigtab = bac_sed_dds_res[which(bac_sed_dds_res$padj < alpha), ]
+# Add significant and log fold to phyloseq object taxonomy table
+bac_sed_dds_sigtab = cbind(as(bac_sed_dds_sigtab, "data.frame"), 
+                           as(tax_table(bacasv_sed)[rownames(bac_sed_dds_sigtab), ], "matrix"))
+head(bac_sed_dds_sigtab)
+dim(bac_sed_dds_sigtab)
+# Re-order taxa 
+x = tapply(bac_sed_dds_sigtab$log2FoldChange, bac_sed_dds_sigtab$Phylum, function(x) max(x))
+x = sort(x, TRUE)
+bac_sed_dds_sigtab$Phylum = factor(as.character(bac_sed_dds_sigtab$Phylum), levels = names(x))
+# Plot
+ggplot(bac_sed_dds_sigtab) +
+  theme_bw()
+  geom_point(aes(x = Phylum, y = log2FoldChange, color = Phylum)) +
+    scale_fill_discrete <- function(palname = "Set1", ...) {
+      scale_fill_brewer(palette = palname, ...)} +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45))
+
+# taxonomy and metadata again
+bac_nem_dds <- phyloseq_to_deseq2(bac_nem_filt, ~ shared)
+# Add a pseudocount of 1
+estimateSizeFactors(bac_nem_dds, type = 'iterate')
+bac_nem_dds = DESeq(bac_nem_dds, test="Wald", fitType="parametric")
+
+# Results
+bac_nem_dds_res <- results(bac_nem_dds)
+
