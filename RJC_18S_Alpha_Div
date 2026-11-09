@@ -1,0 +1,1385 @@
+library(tidyverse)
+library(phyloseq)
+library(microViz)
+library(zCompositions)
+library(compositions)
+library(vegan)
+##Mapping and ASV Tables####
+#Consider removing I-R3-7, I-R3-9, and I-R4-16
+mapping <- read.csv("salci_all_euk_metadata.csv",
+                    quote = "", 
+                    sep = ",", 
+                    header = T, 
+                    row.names = 1, 
+                    check.names = F, 
+                    blank.lines.skip = FALSE)
+# Order mapping data frame
+map <- mapping[order(rownames(mapping)),]
+map$id <- rownames(map) # Add rownames as column
+#map_fixed <- map %>% dplyr::filter(id != "I-R3-7" & id != "I-R3-9" & id != "I-R4-16")
+#ASV tables from all lakes
+eukotu_taxa <- read.csv("euk_asv_seq_all_sediment_corrected_to_0.3g_and_nemsforSed.csv", 
+                        quote = "", 
+                        sep = ",", 
+                        header = T, 
+                        row.names = 1, 
+                        check.names = F, 
+                        blank.lines.skip = FALSE)
+# Add ASV ID as column
+eukotu_taxa$ASV <- rownames(eukotu_taxa)
+#eukotu_taxa_fixed <- eukotu_taxa %>% dplyr::select(-c("I-R3-7", "I-R3-9", "I-R4-16"))
+###Alpha Diversity####
+#Plot richness early, BEFORE GDM AND POST-HOC
+#Eukaryotic info
+library(glmmTMB)
+library(car)
+library(emmeans)
+library(DHARMa)
+library(multcomp)
+library(ggpubr)
+eukotu_filtered <- subset(eukotu_taxa, select=colnames(eukotu_taxa) %in% rownames(map))
+euk <- eukotu_filtered[,order(colnames(eukotu_filtered))]
+# <- euk %>% dplyr::select(-c("I-R3-7", "I-R3-9", "I-R4-16"))
+rownames(map)==colnames(euk)
+#Eukaryotic phyloseq object setup
+euk_otu <- otu_table(euk, taxa_are_rows = T)
+
+
+euk_tree <- ape::read.tree("euk_asv_seq_all_sediment_corrected_to_0.3g_and_nemsforSed_and_nem_Seqs_tree.nwk")
+euk_tax <- as.matrix(eukotu_taxa[173:188]) %>% phyloseq::tax_table()
+eukotu_all <- phyloseq(euk_otu, sample_data(map), euk_tax, euk_tree)
+
+# You need to make it so that nematode ASVs only show in sediment, not Tobrilids
+# 1. Identify nematode ASVs (adjust tax rank/name as needed)
+nematode_asvs <- rownames(tax_table(eukotu_all)[
+  tax_table(eukotu_all)[, "Supergroup"] == "Nematoda", 
+])
+
+# 2. Zero out nematode ASVs in Tobrilid samples only
+otu <- as.data.frame(otu_table(eukotu_all))
+tobrilid_samples <- rownames(sample_data(eukotu_all)[
+  sample_data(eukotu_all)$Type == "Nematode", 
+])
+# Zero out nematodes for Tobrilid samples
+otu[nematode_asvs, tobrilid_samples] <- 0
+# 3. Replace OTU table in phyloseq object
+otu_table(eukotu_all) <- otu_table(otu, taxa_are_rows = TRUE)
+
+# Bacteria
+mapping_bac <- read.csv("C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/salci_all_bac_metadata.csv",quote="", sep=",",
+                       header = T, row.names = 1, check.names = F, blank.lines.skip = FALSE)
+map_bac <- mapping_bac[order(rownames(mapping_bac)),]
+map_bac$id <- rownames(map_bac)
+map_bac$Rep <- as.factor(map_bac$Rep)
+bacasv_taxa <- read.csv("C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/bac_asv_all.csv", 
+                        quote = "", row.names = 1, sep = ",", header = T, check.names = F, blank.lines.skip = FALSE)
+bacasv_filtered <- subset(bacasv_taxa, select=colnames(bacasv_taxa) %in% rownames(map_bac))
+bac <- bacasv_filtered[,order(colnames(bacasv_filtered))]
+rownames(map_bac)==colnames(bac)
+bac_asv <- otu_table(as.matrix(bac), taxa_are_rows = T)
+bac_tax <- as.matrix(bacasv_taxa[174:180]) %>% tax_table()
+bac_tree <- ape::read.tree("C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/bac_16s_tree_fasttree.nwk")
+bacasv_all <- phyloseq(bac_asv, sample_data(map_bac), bac_tax, bac_tree)
+
+#alpha stats
+euk_alpha <- estimate_richness(eukotu_all, measures = c("Observed","Shannon"))
+bac_alpha <- estimate_richness(bacasv_all, measures = c("Observed","Shannon"))
+
+###construct data frame for statistic test among Treatment
+order_alpha_euk <- euk_alpha[order(rownames(euk_alpha)),]
+euk_alpha_stat <- cbind(order_alpha_euk, map)
+euk_alpha_stat$facet = factor(euk_alpha_stat$Type, levels = c("Sediment", "Nematode"))
+
+euk_alpha_stat_nem <- dplyr::filter(euk_alpha_stat, Type == "Nematode")
+
+euk_alpha_stat_sed <- dplyr::filter(euk_alpha_stat, Type == "Sediment")
+euk_alpha_stat_sed <- euk_alpha_stat_sed[order(euk_alpha_stat_sed$Type, decreasing = TRUE),]
+#euk_alpha_stat <- factor(euk_alpha_stat$Type, levels = c("Sediment", "Nematode"))
+
+###construct data frame for statistic test among Treatment
+order_alpha_bac <- bac_alpha[order(rownames(bac_alpha)),]
+bac_alpha_stat <- cbind(order_alpha_bac, map_bac)
+bac_alpha_stat$facet = factor(bac_alpha_stat$Type, levels = c("Sediment", "Nematode"))
+
+bac_alpha_stat_nem <- dplyr::filter(bac_alpha_stat, Type == "Nematode")
+
+bac_alpha_stat_sed <- bac_alpha_stat %>% dplyr::filter(Type == "Sediment")
+bac_alpha_stat_sed <- bac_alpha_stat_sed[order(bac_alpha_stat_sed$Type, decreasing = TRUE),]
+
+#Alpha diversity plots of eukarya from single nematodes.
+#Change to fill=nem_id after fill=Lake
+euk_alpha_stat_nem_nem_id_only <- euk_alpha_stat_nem %>% dplyr::filter(nem_id != "none" 
+                                                                       & nem_id != "Semitobrilus sp. group 2")
+euk_alpha_stat_nem_nem_id_only$nem_id <- factor(euk_alpha_stat_nem_nem_id_only$nem_id, 
+                                                levels = c("Tobrilus sp. group 1", 
+                                                           "Semitobrilus sp. group 1", 
+                                                           "Neotobrilus sp. group 1"))
+# Nematode ps 
+eukotu_nem <- eukotu_all %>% ps_filter(Type == "Nematode" & 
+                                         nem_id != "none" & 
+                                         nem_id != "Semitobrilus sp. group 2" & 
+                                         shared != "Semitobrilus:Island")
+# Make sure several variables are factors, not characters
+eukotu_nem@sam_data$shared <- as.factor(eukotu_nem@sam_data$shared) # NemLake
+eukotu_nem@sam_data$Lake <- as.factor(eukotu_nem@sam_data$Lake) # Lake
+eukotu_nem@sam_data$nem_id <- as.factor(eukotu_nem@sam_data$nem_id) # Nem id
+eukotu_nem@sam_data$Rep <- as.factor(eukotu_nem@sam_data$Rep) # Rep
+# Clean wempty samples
+library(MiscMetabar)
+eukotu_nem_fixed <- eukotu_nem %>% clean_pq() # 18 samples removed
+
+
+# Seq depth
+# Seq depth
+# All
+euk_asv_all_seq_depth <- sample_sums(eukotu_all)
+summary(euk_asv_all_seq_depth)
+
+# Nem
+bac_asv_nem_seq_depth <- sample_sums(bacasv_nem_id)
+summary(bac_asv_nem_seq_depth)
+
+# Sed
+bac_asv_sed_seq_depth <- sample_sums(bacasv_sed)
+summary(bac_asv_sed_seq_depth)
+
+
+
+
+##Rarefaction####
+library(vegan)
+map_nem <- map %>% dplyr::filter(Type == "Nematode" &
+                                   nem_id != "none" & 
+                                   nem_id != "Semitobrilus sp. group 2")
+# Extract OTU table from phyloseq object
+# vegan expects samples as rows, OTUs as columns
+euk_asv <- as.data.frame(t(otu_table(eukotu_all)))
+#bac_asv_nem <- as.data.frame(t(otu_table(bacasv_nem_id)))  # transpose if samples are columns
+rare_list <- rarecurve(euk_asv, step = 50, tidy = TRUE)
+rare_list$id <- rare_list$Site
+#rare_list_meta <- merge(rare_list, map, by = "id") # Add all metadata
+
+# Get sample metadata
+meta <- data.frame(sample_data(eukotu_all))
+meta$Site <- rownames(map)  # make sure sample names are a column
+
+# Merge with rarefaction data
+rare_df <- merge(rare_list, meta, by = "Site")
+
+# Plot colored by Lake
+euk_all_rarefaction <- ggplot(rare_df, aes(x = Sample, 
+                                               y = Species, 
+                                               group = Site, 
+                                               color = Lake)) +
+  geom_line(linewidth = 0.6) +
+  labs(x = "Number of Reads", y = "Species Richness") +
+  #guides(color = "none") +
+  theme_minimal() +
+  scale_color_manual(name = NULL, 
+                     values = c("#619CFF", "#00BA38", "#F8766D")) +
+  theme(#legend.position = "none",
+    axis.title.x = element_text(family = "Arial", size = 14),
+    axis.text.x = element_text(family = "Arial", size = 14),
+    axis.title.y = element_text(family = "Arial", size = 14),
+    axis.text.y = element_text(family = "Arial", size = 14),
+    legend.text = element_text(family = "Arial", size = 14),
+    panel.grid.major = element_blank())
+euk_all_rarefaction
+
+
+
+##### Nematode------
+map_nem <- map %>% dplyr::filter(Type == "Nematode" &
+                                   nem_id != "none" & 
+                                   nem_id != "Semitobrilus sp. group 2" &
+                                   shared != "Semitobrilus:Island")
+# Nematode phyloseq object
+euk_nem_ps <- eukotu_all %>%
+  ps_filter(Type == "Nematode")
+# Community matrix
+euk_asv_nem <- as.data.frame(t(otu_table(euk_nem_ps)))
+#bac_asv_nem <- as.data.frame(t(otu_table(bacasv_nem_id)))  # transpose if samples are columns
+rare_list_nem <- rarecurve(euk_asv_nem, step = 50, tidy = TRUE)
+rare_list_nem$id <- rare_list_nem$Site
+# Get sample metadata
+meta_nem <- data.frame(sample_data(euk_nem_ps))
+meta_nem$Site <- rownames(meta_nem)  # make sure sample names are a column
+
+# Merge with rarefaction data
+rare_df_nem <- merge(rare_list_nem, meta_nem, by = "Site")
+# Refactor nem
+rare_df_nem$Lake <- factor(rare_df_nem$Lake, 
+                                        levels = c("Mallard's Arm",
+                                                   "Island",
+                                                   "Kokjohn"))
+
+# Plot colored by Lake
+euk_nem_rarefaction <- ggplot(rare_df_nem, aes(x = Sample, 
+                                               y = Species, 
+                                               group = Site, 
+                                               color = Lake)) +
+  geom_line(linewidth = 0.6) +
+  labs(x = "Number of Reads", y = "Species Richness") +
+  #guides(color = "none") +
+  theme_minimal() +
+  scale_color_manual(name = NULL, 
+                     values = c("#619CFF", "#00BA38", "#F8766D")) +
+  theme(#legend.position = "none",
+    axis.title.x = element_text(family = "Arial", size = 14),
+    axis.text.x = element_text(family = "Arial", size = 14),
+    axis.title.y = element_text(family = "Arial", size = 14),
+    axis.text.y = element_text(family = "Arial", size = 14),
+    legend.text = element_text(family = "Arial", size = 14),
+    panel.grid.major = element_blank())
+euk_nem_rarefaction
+# Save 
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/18s_emp_nematode_and_ps_analysis/combo_all/data_analysis/figures_and_tables/Rarefaction/"
+ggsave("euk_nem_rarefaction.png", plot = euk_nem_rarefaction, path = path, device='png', dpi=700,
+       width = 7.15, height = 5.11)
+
+
+##### Sediment------
+map_sed <- map %>% dplyr::filter(Type == "Sediment")
+# sediment phyloseq object
+euk_sed_ps <- eukotu_all %>% ps_filter(Type == "Sediment")
+euk_asv_sed <- as.data.frame(t(otu_table(euk_sed_ps)))
+#bac_asv_sed <- as.data.frame(t(otu_table(bacasv_sed_id)))  # transpose if samples are columns
+rare_list_sed <- rarecurve(euk_asv_sed, step = 50, tidy = TRUE)
+rare_list_sed$id <- rare_list_sed$Site
+# Get sample metadata
+meta_sed <- data.frame(sample_data(euk_sed_ps))
+meta_sed$Site <- rownames(meta_sed)  # make sure sample names are a column
+
+# Merge with rarefaction data
+rare_df_sed <- merge(rare_list_sed, meta_sed, by = "Site")
+# Refactor sed
+rare_df_sed$Lake <- factor(rare_df_sed$Lake, 
+                           levels = c("Mallard's Arm",
+                                      "Island",
+                                      "Goose",
+                                      "Kokjohn", 
+                                      "Border"))
+
+# Plot colored by Lake
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+
+euk_sed_rarefaction <- ggplot(rare_df_sed, aes(x = Sample, 
+                                               y = Species, 
+                                               group = Site, 
+                                               color = Lake)) +
+  geom_line(linewidth = 0.6) +
+  labs(x = "Number of Reads", y = "Species Richness") +
+  #guides(color = "none") +
+  theme_minimal() +
+  scale_color_manual(name = NULL, 
+                     values = c("#619CFF", "#00BA38", "#82ba00", "#F8766D", "#c41509")) +
+  theme(#legend.position = "none",
+    axis.title.x = element_text(family = "Arial", size = 14),
+    axis.text.x = element_text(family = "Arial", size = 14),
+    axis.title.y = element_text(family = "Arial", size = 14),
+    axis.text.y = element_text(family = "Arial", size = 14),
+    legend.text = element_text(family = "Arial", size = 14),
+    panel.grid.major = element_blank())
+
+euk_sed_rarefaction
+# Save 
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/18s_emp_nematode_and_ps_analysis/combo_all/data_analysis/figures_and_tables/Rarefaction/"
+ggsave("euk_sed_rarefaction.png", 
+       plot = euk_sed_rarefaction,
+       path = path, 
+       device = 'png',
+       dpi = 700,
+       width = 7.15, 
+       height = 5.11)
+
+##HillNumbers####
+library(hillR)
+####Faith PD####
+library(rprojroot)
+library(picante)
+library(phytools)
+library(glmmTMB)
+# import tree made from VeryFastTree
+euk_tree <- ape::read.tree("euk_asv_seq_all_sediment_corrected_to_0.3g_and_nemsforSed_and_nem_Seqs_tree.nwk")
+#Export the out table from the object
+dat3 = as(otu_table(eukotu_all), "matrix")
+#Transform and make into a dataframe
+dat3t2 <- as.data.frame(t(dat3))
+#head(dat3t2)
+#Make an empty dataframe to put your results into
+euk_asv_hill <- dat3t2
+#Calculate Hill Numbers
+euk_asv_hill$rich <- hill_taxa(dat3t2, q=0) 
+euk_asv_hill$shan <- hill_taxa(dat3t2, q=1)
+euk_asv_hill$simp <- hill_taxa(dat3t2, q=2)
+euk_asv_hill$faith <- hill_phylo(dat3t2, euk_tree, q=0)
+
+richness_stat_euk <- cbind(euk_alpha_stat, euk_asv_hill$shan)
+richness_stat_euk <- cbind(richness_stat_euk, euk_asv_hill$rich)
+# Rename columns for shan and rich
+colnames(richness_stat_euk)[27] <- "shan_hill"; colnames(richness_stat_euk)[28] <- "rich_hill"
+euk_asv_hill <- cbind(map, euk_asv_hill)
+
+euk_asv_hill_short_sed <- euk_asv_hill %>% 
+  dplyr::filter(Type == "Sediment")
+
+euk_asv_hill_short_nem <- euk_asv_hill %>% 
+  dplyr::filter(Type == "Nematode")
+
+euk_asv_hill_short_nem <- euk_asv_hill_short_nem %>% dplyr::filter(shared != "Semitobrilus:Island" &
+                                                                     nem_id != "Semitobrilus sp. group 2" &
+                                                                     shared != "none")
+
+# Fix nematode tax
+library(MiscMetabar)
+#euk_nem_ps <- eukotu_nem %>% clean_pq() # 18 samples removed
+##remove_taxa <- c("Nematoda") 
+# Remove Tobrilids and Tripylids
+#allTaxa <- taxa_names(euk_nem_ps) 
+#allTaxa <- allTaxa[!(allTaxa %in% remove_taxa)]
+#euk_nem_ps_final <- prune_taxa(allTaxa, euk_nem_ps) # Nem phyloseq w/o Tobrilids/Tripylella (Neotobrilus)
+#map_nem <- data.frame(sample_data(euk_nem_ps_final)) # Re-initialize mapping for nematodes
+#alpha stats
+#euk_alpha_nem <- estimate_richness(euk_nem_ps_final, measures = c("Observed", "Shannon"))
+# Order alpha div for nematodes
+#order_alpha_euk_nem <- euk_alpha_nem[order(rownames(euk_alpha_nem)),]
+#euk_alpha_stat_nem <- cbind(order_alpha_euk_nem, map_nem)
+#euk_alpha_stat_nem$facet = factor(euk_alpha_stat_nem$Type, levels = c("Sediment", "Nematode"))
+
+#Export the out table from the object
+#dat3_nem = as(otu_table(euk_nem_ps_final), "matrix")
+#Transform and make into a dataframe
+#dat3t2_nem <- as.data.frame(t(dat3_nem))
+#head(dat3t2)
+#Make an empty dataframe to put your results into
+#euk_asv_hill_nem <- dat3t2_nem
+#Calculate Hill Numbers
+#euk_asv_hill_nem$rich <- hill_taxa(dat3t2_nem, q=0) 
+#euk_asv_hill_nem$shan <- hill_taxa(dat3t2_nem, q=1)
+#euk_asv_hill_nem$simp <- hill_taxa(dat3t2_nem, q=2)
+
+
+
+#####AllFaithGLM#####
+hist(log(euk_asv_hill$faith))
+hist(euk_asv_hill$faith)
+# Check if mean and variance are equal
+mean_val <- mean(euk_asv_hill$faith)
+var_val <- var(euk_asv_hill$faith)
+
+cat("Mean:", mean_val, "\n")
+cat("Variance:", var_val, "\n")
+
+# Shapiro-Wilks
+shapiro.test(euk_asv_hill$faith) # Not likely to be normal
+
+# Zerooes or removezeroes
+euk_asv_hill$faith <- ifelse(euk_asv_hill$faith == 0, 0.0001, euk_asv_hill$faith)
+# Variance is way greater than mean. Check with simulateResiduals and run nbinom2
+# tweedie, since there are some zeroes
+#euk_all_faith_glm_gamma <- glmmTMB(faith ~ Type + (1|Lake) + (1|shared),
+#                                     data = euk_asv_hill,
+#                                    family = tweedie(link = "log"))
+
+euk_all_faith_glm_tweedie <- glmmTMB(faith ~ Type, data = euk_asv_hill, family = tweedie(link = "log"))
+# Summar
+summary(euk_all_faith_glm_tweedie)
+Anova(euk_all_faith_glm_tweedie, ddf = "Kenward-Roger")
+
+euk_all_faith_glm_resids <- residuals(euk_all_faith_glm_gamma)
+plot(euk_all_faith_glm_resids)
+abline(0,0)
+simulateResiduals(euk_all_faith_glm_gamma, plot=T)
+emmeans(euk_all_faith_glm_gamma, pairwise~Type, type="Response")
+
+#####AllShanGLM#####
+hist(log(euk_asv_hill$shan))
+hist(euk_asv_hill$shan)
+
+# Check if mean and variance are equal
+mean_val <- mean(euk_asv_hill$shan)
+var_val <- var(euk_asv_hill$shan)
+
+cat("Mean:", mean_val, "\n")
+cat("Variance:", var_val, "\n")
+# Variance is way greater than mean. Check with simulateResiduals and run nbinom2
+# tweedie, since there are some zeroes
+euk_all_shan_glm_tweedie <- glmmTMB(shan ~ Type, data = euk_asv_hill, family = tweedie()) # Model convergence problem
+euk_all_shan_glm_gamma <- glmmTMB(shan ~ Type, data = euk_asv_hill, family = Gamma(link = "log"))
+# Summarie
+AIC(euk_all_shan_glm_tweedie, euk_all_shan_glm_gamma) # Gamma is slightly better
+summary(euk_all_shan_glm_gamma)
+Anova(euk_all_shan_glm_gamma, ddf="Kenward-Roger")
+
+euk_all_shan_glm_resids <- residuals(euk_all_shan_glm_gamma)
+plot(euk_all_shan_glm_resids)
+abline(0,0)
+simulateResiduals(euk_all_shan_glm_gamma, plot=T)
+emmeans(euk_all_shan_glm_gamma, pairwise~Type, type="Response")
+
+#####SedFaithGLM#####
+hist(euk_asv_hill_short_sed$faith) # Histogram of Faith's PD; looks good
+# Histogram of log richness
+hist(log(euk_asv_hill_short_sed$faith)) # Looks good
+# nrormality test for both
+shapiro.test(euk_asv_hill_short_sed$faith) # p > 0.05 so can't reject H0 that data is normal
+# Log richness
+shapiro.test(log(euk_asv_hill_short_sed$faith)) # p > 0.05 so can't reject H0 that data is normal
+
+# Check skewedness and kurtosis with Jarque-Bera
+library(tseries)
+set.seed(123)
+jarque.bera.test(euk_asv_hill_short_sed$faith)
+# Can't reject null hypothesis that data is normal
+# Shapiro-Wilk takes priority
+set.seed(123)
+jarque.bera.test(log(euk_asv_hill_short_sed$faith))
+# Can't reject null hypothesis that data is normal
+# GLM
+
+euk_sed_faith_glm <- glmmTMB(faith ~ Lake, data = euk_asv_hill_short_sed)
+
+# Summaries
+summary(euk_sed_faith_glm)
+Anova(euk_sed_faith_glm, ddf="Kenward-Roger")
+
+emmeans(euk_sed_faith_glm, pairwise~Lake, type = "Response")
+
+#####NemFaithGLM#####
+# Histograms
+hist(log(euk_asv_hill_short_nem$faith)) # ok
+hist(euk_asv_hill_short_nem$faith) # skewed
+
+# Shapiro test
+shapiro.test(euk_asv_hill_short_nem$faith) # p < 0.05 so reject H0 that data is normal
+shapiro.test(log(euk_asv_hill_short_nem$faith)) # lol can't use
+
+# GLM
+euk_nem_faith_glm_tweedie <- glmmTMB(faith ~ shared + (1 | Lake:Rep), data=euk_asv_hill_short_nem,
+                                    family = tweedie())
+euk_nem_faith_glm_nbinom2 <- glmmTMB(faith ~ shared + (1 | Lake:Rep), data=euk_asv_hill_short_nem,
+                                  family = nbinom2())
+# Summaries
+AIC(euk_nem_faith_glm_tweedie, euk_nem_faith_glm_nbinom2) #tweedie has lower score
+anova(euk_nem_faith_glm_tweedie, euk_nem_faith_glm_nbinom2)
+summary(euk_nem_faith_glm_tweedie)
+Anova(euk_nem_faith_glm_tweedie, ddf="Kenward-Roger")
+
+# Check residuals
+euk_sed_rich_glm_resids <- residuals(euk_nem_faith_glm_tweedie)
+plot(euk_sed_rich_glm_resids)
+abline(0,0)
+simulateResiduals(euk_nem_faith_glm_tweedie, plot=T)
+emmeans(euk_nem_faith_glm_tweedie, pairwise~shared, type="Response")
+
+
+####AllRich####
+#####GLM####
+hist(log(euk_asv_hill$rich))
+hist(euk_asv_hill$rich)
+
+# Check if mean and variance are equal
+mean_val <- mean(euk_asv_hill$rich)
+var_val <- var(euk_asv_hill$rich)
+
+cat("Mean:", mean_val, "\n")
+cat("Variance:", var_val, "\n")
+# Variance is way greater than mean. Check with simulateResiduals and run nbinom2
+
+euk_all_rich_glm_nbinom <- glmmTMB(rich ~ Type, data = euk_asv_hill, family = nbinom2())
+euk_all_rich_glm_pois <- glmmTMB(rich ~ Type, data = euk_asv_hill, family = poisson())
+
+# Check which model is likely better
+AIC(euk_all_rich_glm_nbinom, euk_all_rich_glm_pois) # nbinom2 has lower score
+anova(euk_all_rich_glm_nbinom, euk_all_rich_glm_pois)
+summary(euk_all_rich_glm_nbinom)
+Anova(euk_all_rich_glm_nbinom, ddf="Kenward-Roger")
+
+euk_all_rich_glm_resids <- residuals(euk_all_rich_glm_nbinom)
+plot(euk_all_rich_glm_resids)
+abline(0,0)
+simulateResiduals(euk_all_rich_glm_nbinom, plot=T)
+emmeans(euk_all_rich_glm_nbinom, pairwise~Type, type="Response")
+
+
+####NemIDRichHill#####
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+
+#euk_asv_hill_short_nem_rich <- euk_asv_hill_short_nem %>% 
+ # dplyr::mutate(rich = ifelse(rich == 0, 0.0001, rich))
+#euk_asv_hill_short_nem$nem_id <- factor(euk_asv_hill_short_nem$nem_id, levels=c("Tobrilus sp. group 1","Semitobrilus sp. group 1","Neotobrilus sp. group 1"))
+euk_asv_hill_short_nem$shared <- factor(euk_asv_hill_short_nem$shared, 
+                                             levels = c("Tobrilus:Mallard",
+                                                        "Semitobrilus:Mallard",
+                                                        "Tobrilus:Island",
+                                                        "Neotobrilus:Kokjohn"))
+# Plot
+euk_nem_id_rich_plot <- ggplot(euk_asv_hill_short_nem, aes(x=Lake, y=rich, color=shared)) + 
+  geom_boxplot() + 
+  geom_jitter() + 
+  theme_bw() +
+  theme(legend.direction = "horizontal",
+        legend.position = "none",
+        axis.text.x = element_text(family = "Arial", size = 14),
+        axis.title.y = element_text(family = "Arial", size = 14),
+        axis.text.y = element_text(family = "Arial", size = 14),
+        panel.grid.major = element_blank()) + 
+  scale_y_continuous(name = "Eukaryotic Richness",
+                     limits = c(0, 25), 
+                     expand = c(0, 0)) +
+  scale_x_discrete(name = NULL, 
+                   limits = c("Mallard's Arm", "Island", "Kokjohn"),
+                   labels = c("Mallard's Arm", "Island","Kokjohn")) +
+  scale_color_manual(limits = c("Tobrilus:Mallard","Semitobrilus:Mallard","Tobrilus:Island",
+                               "Semitobrilus:Island","Neotobrilus:Kokjohn"),
+                     labels = c("Tobrilus:Mallard","Semitobrilus:Mallard","Tobrilus:Island",
+                               "Semitobrilus:Island","Neotobrilus:Kokjohn"),
+                     values = c("#61EBFF", "#619CFF", "#00BA38", "#006e21", "#F8766D")) #+
+#labs(fill = "Nematode Identity:Lake") 
+# Save image for publication
+euk_nem_id_rich_plot
+
+# Path and save
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/18s_emp_nematode_and_ps_analysis/combo_all/data_analysis/figures_and_tables/alpha/hill/Richness/EUK/Nematode/"
+ggsave("euk_rich_no_tobrilids_in_asv_table_legend_shared.png", 
+       plot = euk_nem_id_rich_plot, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7.15,
+       height = 5.11, 
+       units= "in")
+
+
+#####GLM####
+#CAN'T TAKE LOG OF ZERO
+hist(log(euk_asv_hill_short_nem$rich)) 
+shapiro.test(euk_asv_hill_short_nem$rich) # p < 0.05 so reject H0 that data is normal
+shapiro.test(log(euk_asv_hill_short_nem$rich))
+
+#Use nbionm2 since this data is not normal
+euk_nem_id_richness_nbinom2 <- glmmTMB(rich ~ shared + (1 | Lake:Rep), data=euk_asv_hill_short_nem,
+                                   family = nbinom2())
+euk_nem_id_rich_glm_pois <- glmmTMB(rich ~ shared + (1|nem_id), data=euk_asv_hill_short_nem,
+                                 family = poisson())
+# Summaries
+AIC(euk_nem_id_richness_nbinom2, euk_nem_id_rich_glm_pois) #nbinom has lower score
+anova(euk_nem_id_richness_nbinom2, euk_nem_id_rich_glm_pois)
+# Examine nbionom2 glm
+summary(euk_nem_id_richness_nbinom2)
+Anova(euk_nem_id_richness_nbinom2, ddf="Kenward-Roger")
+
+euk_nem_id_richness_resids <- residuals(euk_nem_id_richness_nbinom2)
+plot(euk_nem_id_richness_resids)
+abline(0,0)
+simulateResiduals(euk_nem_id_richness_nbinom2, plot=T)
+emmeans(euk_nem_id_richness_nbinom2, pairwise~shared, type="Response")
+
+####NemIDShanHill#####
+euk_asv_hill_short_nem <- euk_asv_hill_short_nem %>% dplyr::filter(shared != "Semitobrilus:Island" &
+                                                                     nem_id != "Semitobrilus sp. group 2" &
+                                                                     shared != "none")
+
+euk_asv_hill_short_nem$shared <- factor(euk_asv_hill_short_nem$shared, 
+                                        levels=c("Tobrilus:Mallard","Semitobrilus:Mallard",
+                                                 "Tobrilus:Island", "Semitobrilus:Island",
+                                                 "Neotobrilus:Kokjohn"))
+
+euk_nem_id_shan_plot <- ggplot(euk_asv_hill_short_nem, aes(x=Lake, y=shan, fill=shared)) + 
+  geom_boxplot() + 
+  #geom_jitter() + 
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 0, hjust = 0.5), 
+        panel.grid.major = element_blank()) + 
+  scale_y_continuous(limits=c(0,12), expand = c(0, 0)) +
+  scale_x_discrete(name = NULL, limits = c("Mallard's Arm","Island", "Kokjohn"),
+                   labels = c("Mallard's Arm","Island","Kokjohn")) +
+  scale_fill_manual(limits = c("Tobrilus:Mallard","Semitobrilus:Mallard","Tobrilus:Island",
+                               "Semitobrilus:Island","Neotobrilus:Kokjohn"),
+                    labels = c("Tobrilus:Mallard","Semitobrilus:Mallard","Tobrilus:Island",
+                               "Semitobrilus:Island","Neotobrilus:Kokjohn"),
+                    values = c("#61EBFF", "#619CFF", "#00BA38", "#006e21", "#F8766D")) +
+  theme(legend.position="none", axis.title.y = element_blank()) #+
+  #labs(y = "Bacterial Shannon Diversity of Nematodes\n(Hill Numbers)") #,fill = "Nematode Identity:Lake") 
+euk_nem_id_shan_plot
+
+#####GLM####
+# Histograms
+hist(log(euk_asv_hill_short_nem$shan)) # Kinda skewed
+hist(euk_asv_hill_short_nem$shan) # Skewed
+
+# Shapiro Wilk
+shapiro.test(euk_asv_hill_short_nem$shan) # p < 0.05 so reject H0 that data is normal
+shapiro.test(log(euk_asv_hill_short_nem$shan)) # p < 0.05 so reject H0 that data is normal
+# Data isn't normal
+
+# GLM
+euk_nem_id_shan_glm <- glmmTMB(shan ~ shared + (1 | Lake:Rep), data = euk_asv_hill_short_nem,
+                               family = Gamma(link = "log"))
+# Summaries
+summary(euk_nem_id_shan_glm)
+Anova(euk_nem_id_shan_glm, ddf="Kenward-Roger")
+
+euk_nem_id_shannon_resids<-residuals(euk_nem_id_shan_glm)
+plot(euk_nem_id_shannon_resids)
+abline(0,0)
+simulateResiduals(euk_nem_id_shan_glm, plot=T)
+emmeans(euk_nem_id_shan_glm, pairwise~shared, type="Response")
+
+####SedRichHill####
+library(extrafont)
+font_import() # Import all fonts into R. This will take a sec.
+loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+
+# Plot
+euk_sed_lake_plot <- ggplot(euk_asv_hill_short_sed, aes(x=Lake, y=rich, color=Lake)) + 
+  geom_boxplot(outlier.shape = NA) + 
+  geom_jitter() +
+  theme_bw() +
+  theme(legend.position = "none", 
+        axis.text.x = element_text(family = "Arial", size = 14),
+        axis.title.y = element_text(family = "Arial", size = 14),
+        axis.text.y = element_text(family = "Arial", size = 14),
+        panel.grid.major = element_blank()) +
+  scale_y_continuous(limits = c(0, 1000), expand = c(0, 0)) + 
+  scale_x_discrete(name = NULL, 
+                   limits = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border"),
+                   labels = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border")) +
+  scale_color_manual(name = NULL, 
+                    values = c("#c41509", "#00BA38", "#82ba00", "#F8766D", "#619CFF"))+
+  labs(y = "Eukaryotic Richness") 
+euk_sed_lake_plot
+
+# Save image for publication
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/18s_emp_nematode_and_ps_analysis/combo_all/data_analysis/figures_and_tables/alpha/hill/Richness/EUK/Sediment/"
+ggsave("euk_sed_rich_hill_all_lakes.png", 
+       plot = euk_sed_lake_plot, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7.15, 
+       height = 5.11, 
+       units = "in")
+
+
+#####GLM####
+euk_asv_hill_short_sed$Lake <- as.factor(euk_asv_hill_short_sed$Lake)
+
+hist(euk_asv_hill_short_sed$rich) # Histogram of richness
+# Histogram of log richness
+hist(log(euk_asv_hill_short_sed$rich))
+# nrormality test for both
+shapiro.test(euk_asv_hill_short_sed$rich) # p < 0.05 so probably not normal
+# Log richness
+shapiro.test(log(euk_asv_hill_short_sed$rich)) # p > 0.05 so probably normal
+# Check skewedness and kurtosis with Jarque-Bera
+library(tseries)
+set.seed(123)
+jarque.bera.test(euk_asv_hill_short_sed$rich)
+# Can't reject null hypothesis that data is normal
+# Shapiro-Wilk takes priority
+set.seed(123)
+jarque.bera.test(log(euk_asv_hill_short_sed$rich))
+# Can't reject null hypothesis that data is normal; agrees with Shapiro-Wilk
+
+# Sediment GLM
+euk_sed_rich_glm <- glmmTMB(rich ~ Lake, data = euk_asv_hill_short_sed) # glmmTMB object
+summary(euk_sed_rich_glm)
+Anova(euk_sed_rich_glm, ddf = "Kenward-Roger") # Significance of model
+
+# Check residuals
+euk_sed_richnon_resids <- residuals(euk_sed_rich_glm) 
+plot(euk_sed_richnon_resids)
+abline(0,0)
+# Check overdispersion
+euk_sed_res <- simulateResiduals(euk_sed_rich_glm, plot = T)
+testDispersion(euk_sed_res) # No overdisperison problems
+plot(euk_sed_res)
+emmeans(euk_sed_rich_glm, pairwise~Lake, type = "Response")
+
+####SedShannon####
+#####GLM####
+hist(euk_asv_hill_short_sed$shan) # Histogram of shannon
+# Histogram of log richness
+hist(log(euk_asv_hill_short_sed$shan))
+# nrormality test for both
+shapiro.test(euk_asv_hill_short_sed$shan) # p < 0.05 so probably not normal
+# Log richness
+shapiro.test(log(euk_asv_hill_short_sed$shan)) # p > 0.05 so probably normal
+
+# Check skewedness and kurtosis with Jarque-Bera
+library(tseries)
+set.seed(123)
+jarque.bera.test(euk_asv_hill_short_sed$shan)
+# Can't reject null hypothesis that data is normal
+# Shapiro-Wilk takes priority
+set.seed(123)
+jarque.bera.test(log(euk_asv_hill_short_sed$shan))
+
+# Sediment GLM
+euk_sed_shan_glm <- glmmTMB(log(shan) ~ Lake, data = euk_asv_hill_short_sed) # glmmTMB object
+summary(euk_sed_shan_glm)
+Anova(euk_sed_shan_glm, ddf = "Kenward-Roger") # Significance of model
+
+# Check residuals
+euk_sed_shannon_resids <- residuals(euk_sed_shan_glm) 
+plot(euk_sed_shannon_resids)
+abline(0,0)
+# Check overdispersion
+simulateResiduals(euk_sed_shan_glm, plot = T)
+emmeans(euk_sed_shan_glm, pairwise~Lake, type = "Response")
+
+
+##RelAbunStats####
+####Nem####
+library(MiscMetabar)
+library(data.table)
+library(forcats)
+library(microViz)
+euk_nem <- eukotu_all %>% ps_filter(Type == "Nematode" & nem_id != "none" 
+                                    & nem_id != "Semitobrilus sp. group 2")
+euk_nem_asv_rel <- clean_pq(euk_nem) # Clean out empty samples
+euk_nem_asv_rel <- transform_sample_counts(euk_nem_asv_rel, function(x) x / sum(x))
+euk_nem_asv_rel_phylum <- tax_glom(euk_nem_asv_rel, taxrank="Subdivision")
+euk_nem_asv_rel_phylum_data <- data.table(psmelt(euk_nem_asv_rel_phylum))
+View(euk_nem_asv_rel_phylum_data)
+euk_nem_asv_rel_phylum_data <- euk_nem_asv_rel_phylum_data %>%
+  dplyr::mutate(Subdivision = sub(":.*", "", Subdivision)) %>%
+  group_by(Sample, Subdivision, shared, nem_id) %>%
+  summarize(Abundance = sum(Abundance), .groups = "drop")
+
+#Small transform so no 0 or 1 values. (They all shift to 0.00001 and 0.999999, but doesnt change output of any inbetween stats)
+euk_nem_asv_rel_phylum_data$Abundance <- 
+  (euk_nem_asv_rel_phylum_data$Abundance*(length(euk_nem_asv_rel_phylum_data$Abundance)-1)+.5)/
+  length(euk_nem_asv_rel_phylum_data$Abundance)
+
+euk_nem_asv_rel_phylum_data %>% 
+  group_by(shared) %>% 
+  summarize(Abundance=mean(Abundance,na.rm=T))
+# View by abundance
+euk_nem_asv_rel_phylum_data_abun <- euk_nem_asv_rel_phylum_data %>% 
+  group_by(Subdivision) %>% 
+  summarize(Abundance=mean(Abundance,na.rm=T))
+View(euk_nem_asv_rel_phylum_data_abun)
+
+# Statistical testing
+euk_nem_asv_rel_phylum_data$shared <- as.character(euk_nem_asv_rel_phylum_data$shared)
+# Example: testing by Group
+euk_nem_asv_rel_phylum_results <- euk_nem_asv_rel_phylum_data %>%
+  group_by(Subdivision) %>%
+  summarise(p_value = kruskal.test(Abundance ~ nem_id, data = cur_data())$p.value)
+# Adjust for multiple testing
+euk_nem_asv_rel_phylum_results$adj_p <- p.adjust(euk_nem_asv_rel_phylum_results$p_value, method = "fdr")
+View(euk_nem_asv_rel_phylum_results)
+# None of the phyla are significant
+
+# write table for Kruskal-Wallis test results
+# Dunn's Multiple Comparisons Test
+library(FSA)
+euk_nem_rel_dunn <- euk_nem_asv_rel_phylum_data %>%
+  group_by(Phylum, .add=TRUE) %>%
+  dplyr::group_map(~ dunnTest(Abundance ~ shared, data = .x, method = "bh"), .keep = TRUE)
+
+library(rstatix)
+euk_nem_rel_dunn_comp <- euk_nem_asv_rel_phylum_data %>%
+  dplyr::group_by(Subdivision) %>%
+  dunn_test(Abundance~shared)
+View(euk_nem_rel_dunn_comp)
+#write.csv(euk_nem_rel_dunn_comp, file = "euk_nem_rel_abun_dunn_comparisons.csv")
+
+#####Metazoan#####
+# By Phyla ("phylum" because PR2 has bizzare phylumification) of Metazoa
+euk_nem_asv_phylum <- clean_pq(euk_nem)
+euk_nem_asv_phylum <- transform_sample_counts(euk_nem_asv_phylum, function(x) x / sum(x)) # standardize
+euk_nem_asv_phylum <- tax_glom(euk_nem_asv_phylum, taxrank="Class") # group by phyla ("Class")
+euk_nem_asv_phylum_filtered <- prune_taxa(taxa_sums(euk_nem_asv_phylum) > 0, euk_nem_asv_phylum)
+euk_nem_asv_phylum_data <- data.table(psmelt(euk_nem_asv_phylum_filtered)) # melt ps into data frame
+#Small transform so no 0 or 1 values. (They all shift to 0.00001 and 0.999999, but doesnt change output of any inbetween stats)
+euk_nem_asv_phylum_data$Abundance <- 
+  (euk_nem_asv_phylum_data$Abundance*(length(euk_nem_asv_phylum_data$Abundance)-1)+.5)/
+  length(euk_nem_asv_phylum_data$Abundance)
+View(euk_nem_asv_phylum_data)
+# Rename column
+euk_nem_asv_phylum_data <- euk_nem_asv_phylum_data %>%
+  dplyr::rename(Phylum = "Class")
+# Filter by Metazoa
+euk_nem_asv_metazoa <- euk_nem_asv_phylum_data %>%
+  dplyr::filter(Subdivision == "Metazoa")
+View(euk_nem_asv_metazoa)
+# NCBI blasts fixed two ASVs
+#euk_nem_asv_metazoa$Genus <- gsub("Rotifera_XXX", "Brachionus", euk_nem_asv_metazoa$Genus)
+#euk_nem_asv_metazoa$Genus <- gsub("Collembola_X", "Mesaphorura", euk_nem_asv_metazoa$Genus)
+# View abundance by nemid:lake
+euk_nem_asv_metazoa %>% 
+  group_by(shared) %>% 
+  summarize(Abundance=mean(Abundance, na.rm=T))
+# Visualize order abundances
+euk_nem_asv_metazoa_abun <- euk_nem_asv_metazoa %>% 
+  group_by(Phylum) %>% 
+  summarize(Abundance=mean(Abundance, na.rm=T))
+View(euk_nem_asv_metazoa_abun)
+
+######Statistics#####
+euk_nem_asv_metazoa$shared <- as.factor(euk_nem_asv_metazoa$shared)
+euk_nem_asv_metazoa$nem_id <- as.factor(euk_nem_asv_metazoa$nem_id)
+# Example: testing by Group with Kruskal-Wallis
+euk_nem_asv_metazoa_results <- euk_nem_asv_metazoa %>%
+  group_by(Phylum) %>%
+  summarise(p_value = kruskal.test(Abundance ~ shared, data = cur_data())$p.value)
+euk_nem_asv_metazoa_results$adj_p <- p.adjust(euk_nem_asv_metazoa_results$p_value, method = "fdr")
+View(euk_nem_asv_metazoa_results)
+# Rotifers and craniata significant
+
+# Dunn Test after Kruskal-Wallis
+library(rstatix)
+euk_nem_rel_dunn_metazoa <- euk_nem_asv_metazoa %>%
+  dplyr::group_by(Phylum) %>%
+  dunn_test(Abundance~nem_id, p.adjust.method = "fdr")
+View(euk_nem_rel_dunn_metazoa)
+#write.csv(euk_nem_rel_dunn_orders, file = "euk_nem_dunn_orders.csv")
+
+#####Fungi#####
+# By Family
+euk_nem_asv_family <- clean_pq(euk_nem)
+euk_nem_asv_family <- transform_sample_counts(euk_nem_asv_family, function(x) x / sum(x)) # standardize
+euk_nem_asv_family <- tax_glom(euk_nem_asv_family, taxrank="Genus") # group by phyla ("family")
+euk_nem_asv_family_filtered <- prune_taxa(taxa_sums(euk_nem_asv_family) > 0, euk_nem_asv_family)
+euk_nem_asv_family_data <- data.table(psmelt(euk_nem_asv_family_filtered)) # melt ps into data frame
+#Small transform so no 0 or 1 values. (They all shift to 0.00001 and 0.999999, but doesnt change output of any inbetween stats)
+euk_nem_asv_family_data$Abundance <- 
+  (euk_nem_asv_family_data$Abundance*(length(euk_nem_asv_family_data$Abundance)-1)+.5)/
+  length(euk_nem_asv_family_data$Abundance)
+View(euk_nem_asv_family_data)
+# Filter by fungi
+euk_nem_asv_fungi <- euk_nem_asv_family_data %>%
+  dplyr::filter(Subdivision == "Fungi")
+# View abundance by nemid:lake
+euk_nem_asv_fungi %>% 
+  group_by(shared) %>% 
+  summarize(Abundance=mean(Abundance, na.rm=T))
+# Visualize order abundances
+euk_nem_asv_fungi_abun <- euk_nem_asv_fungi %>% 
+  group_by(Genus) %>% 
+  summarize(Abundance=mean(Abundance, na.rm=T))
+View(euk_nem_asv_fungi_abun)
+
+######Statistics#####
+euk_nem_asv_fungi$shared <- as.character(euk_nem_asv_fungi$shared)
+# Example: testing by Group with Kruskal-Wallis
+euk_nem_asv_fungi_results <- euk_nem_asv_fungi %>%
+  group_by(Genus) %>%
+  summarise(p_value = kruskal.test(Abundance ~ shared, data = cur_data())$p.value)
+euk_nem_asv_fungi_results$adj_p <- p.adjust(euk_nem_asv_fungi_results$p_value, method = "fdr")
+View(euk_nem_asv_fungi_results)
+library(rstatix)
+euk_nem_rel_dunn_fungi <- euk_nem_asv_fungi %>%
+  dplyr::group_by(Genus) %>%
+  dunn_test(Abundance~nem_id)
+View(euk_nem_rel_dunn_fungi)
+
+#####Gyrista#####
+# By Phyla ("phylum" because PR2 has bizzare phylumification) of gyrista
+euk_nem_asv_phylum <- clean_pq(euk_nem)
+euk_nem_asv_phylum <- transform_sample_counts(euk_nem_asv_phylum, function(x) x / sum(x)) # standardize
+euk_nem_asv_phylum <- tax_glom(euk_nem_asv_phylum, taxrank="Class") # group by phyla ("phylum")
+euk_nem_asv_phylum_filtered <- prune_taxa(taxa_sums(euk_nem_asv_phylum) > 0, euk_nem_asv_phylum)
+euk_nem_asv_phylum_data <- data.table(psmelt(euk_nem_asv_phylum_filtered)) # melt ps into data frame
+#Small transform so no 0 or 1 values. (They all shift to 0.00001 and 0.999999, but doesnt change output of any inbetween stats)
+euk_nem_asv_phylum_data$Abundance <- 
+  (euk_nem_asv_phylum_data$Abundance*(length(euk_nem_asv_phylum_data$Abundance)-1)+.5)/
+  length(euk_nem_asv_phylum_data$Abundance)
+View(euk_nem_asv_phylum_data)
+# Rename column
+euk_nem_asv_phylum_data <- euk_nem_asv_phylum_data %>%
+  dplyr::rename(Phylum = "Class")
+# Filter by gyrista
+euk_nem_asv_gyrista <- euk_nem_asv_phylum_data %>%
+  dplyr::filter(Subdivision == "Gyrista")
+View(euk_nem_asv_gyrista)
+# View abundance by nemid:lake
+euk_nem_asv_gyrista %>% 
+  group_by(shared) %>% 
+  summarize(Abundance=mean(Abundance, na.rm=T))
+# Visualize order abundances
+euk_nem_asv_gyrista_abun <- euk_nem_asv_gyrista %>% 
+  group_by(Phylum) %>% 
+  summarize(Abundance=mean(Abundance, na.rm=T))
+View(euk_nem_asv_gyrista_abun)
+
+######Statistics#####
+euk_nem_asv_gyrista$shared <- as.factor(euk_nem_asv_gyrista$shared)
+# Example: testing by Group with Kruskal-Wallis
+euk_nem_asv_gyrista_results <- euk_nem_asv_gyrista %>%
+  group_by(Phylum) %>%
+  summarise(p_value = kruskal.test(Abundance ~ shared, data = cur_data())$p.value)
+euk_nem_asv_gyrista_results$adj_p <- p.adjust(euk_nem_asv_gyrista_results$p_value, method = "fdr")
+View(euk_nem_asv_gyrista_results)
+library(rstatix)
+euk_nem_rel_dunn_gyrista <- euk_nem_asv_gyrista %>%
+  dplyr::group_by(Phylum) %>%
+  dunn_test(Abundance~shared)
+View(euk_nem_rel_dunn_gyrista)
+
+library(ggpubr)
+#Check normality
+ggdensity(euk_nem_asv_rel_phylum_data$Abundance)
+ggqqplot(euk_nem_asv_rel_phylum_data$Abundance)
+ks.test(log(euk_nem_asv_rel_phylum_data$Abundance), "pnorm")
+
+hist(log(euk_nem_asv_rel_phylum_data$Abundance))
+shapiro.test(euk_nem_asv_rel_phylum_data$Abundance)
+
+summary(euk_nem_phylum_glm)
+Anova(euk_nem_id_faith_glm, ddf="Kenward-Roger")
+
+euk_nem_id_faith_resids <- residuals(euk_nem_id_faith_glm)
+plot(euk_nem_id_faith_resids)
+abline(0,0)
+simulateResiduals(euk_nem_id_faith_glm, plot=T)
+emmeans(euk_nem_id_faith_glm, pairwise~shared, type="Response")
+
+
+euk_nem_asv_rel_phylum0 <- transform_sample_counts(euk_nem_asv_rel_phylum, function(x) x / sum(x))
+euk_nem_asv_rel_phylum1 <- merge_samples(euk_nem_asv_rel_phylum0, "shared")
+# Account for uneven numbers
+euk_nem_asv_rel_phylum2 <- transform_sample_counts(euk_nem_asv_rel_phylum0, function(x) x / sum(x))
+euk_nem_asv_rel_phylum_data <- data.table(psmelt(euk_nem_asv_rel_phylum2))
+# Change phylum to character vector
+euk_nem_asv_rel_phylum_data$Phylum <- as.character(euk_nem_asv_rel_phylum_data$Phylum)
+# group dataframe by Phylum, calculate median rel. abundance
+euk_nem_asv_rel_phylum_data[, median := median(Abundance, na.rm = TRUE), by = "Phylum"]
+#Small transform so no 0 or 1 values. (They all shift to 0.00001 and 0.999999, but doesnt change output of any inbetween stats)
+euk_nem_asv_rel_phylum_data$Abundance <- 
+  (euk_nem_asv_rel_phylum_data$Abundance*(length(euk_nem_asv_rel_phylum_data$Abundance)-1)+.5)/
+  length(euk_nem_asv_rel_phylum_data$Abundance)
+euk_nem_asv_rel_phylum_data %>% group_by(shared) %>% summarize(Abundance=mean(Abundance,na.rm=T))
+# GLM based on shared
+euk_nem_phylum_glm <- glmmTMB(Abundance ~ shared, data = euk_nem_asv_rel_phylum_data, 
+                              family = beta_family(),
+                              ziformula = ~1)
+summary(euk_nem_phylum_glm)
+aq
+euk_nem_phylum_glm_resids <- residuals(euk_nem_phylum_glm)
+plot(euk_nem_phylum_glm_resids)
+abline(0,0)
+simulateResiduals(euk_nem_phylum_glm, plot=T)
+emmeans(euk_nem_phylum_glm, pairwise~shared, type="Response")
+
+####Sed####
+library(MiscMetabar)
+library(data.table)
+euk_sed_asv_rel <- eukotu_all %>% ps_filter(Type == "Sediment" & Lake != "Goose" & Lake != "Border")
+euk_sed_asv_rel <- clean_pq(euk_sed_asv_rel)
+euk_sed_asv_rel <- transform_sample_counts(euk_sed_asv_rel, function(x) x / sum(x))
+euk_sed_asv_rel_phylum <- tax_glom(euk_sed_asv_rel, taxrank="Subdivision")
+euk_sed_asv_rel_phylum_data <- data.table(psmelt(euk_sed_asv_rel_phylum))
+# Statistical testing
+View(euk_sed_asv_rel_phylum_data)
+euk_sed_asv_rel_phylum_data <- euk_sed_asv_rel_phylum_data %>%
+  dplyr::mutate(Subdivision = sub(":.*", "", Subdivision)) %>%
+  group_by(Sample, Subdivision, Lake) %>%
+  summarize(Abundance = sum(Abundance), .groups = "drop")
+
+#Small transform so no 0 or 1 values. (They all shift to 0.00001 and 0.999999, but doesnt change output of any inbetween stats)
+euk_sed_asv_rel_phylum_data$Abundance <- 
+  (euk_sed_asv_rel_phylum_data$Abundance*(length(euk_sed_asv_rel_phylum_data$Abundance)-1)+.5)/
+  length(euk_sed_asv_rel_phylum_data$Abundance)
+euk_sed_asv_rel_phylum_data %>% 
+  group_by(Lake) %>% 
+  summarize(Abundance=mean(Abundance,na.rm=T))
+# View by abundance
+euk_sed_asv_rel_phylum_data_abun <- euk_sed_asv_rel_phylum_data %>% 
+  group_by(Subdivision) %>% 
+  summarize(Abundance=mean(Abundance,na.rm=T))
+View(euk_sed_asv_rel_phylum_data_abun)
+# Example: testing by Group
+euk_sed_asv_rel_phylum_results <- euk_sed_asv_rel_phylum_data %>%
+  group_by(Subdivision) %>%
+  summarise(p_value = kruskal.test(Abundance ~ Lake, data = cur_data())$p.value)
+# Adjust for multiple testing
+euk_sed_asv_rel_phylum_results$adj_p <- p.adjust(euk_sed_asv_rel_phylum_results$p_value, method = "fdr")
+View(euk_sed_asv_rel_phylum_results)
+
+# Dunn's Multiple Comparisons Test
+library(rstatix)
+euk_sed_rel_dunn_comp <- euk_sed_asv_rel_phylum_data %>%
+  dplyr::group_by(Subdivision) %>%
+  dunn_test(Abundance~Lake)
+View(euk_sed_rel_dunn_comp)
+
+#####Orders####
+euk_sed_asv_rel <- clean_pq(eukasv_sed)
+euk_sed_asv_rel <- transform_sample_counts(euk_sed_asv_rel, function(x) x / sum(x))
+euk_sed_asv_rel_order <- tax_glom(euk_sed_asv_rel, taxrank="Order")
+euk_sed_asv_rel_order_data <- data.table(psmelt(euk_sed_asv_rel_order))
+# Visualize order abundances
+euk_sed_order_abun <- euk_sed_asv_order_data %>% 
+  group_by(Order) %>% 
+  summarize(Abundance=mean(Abundance, na.rm=T))
+View(euk_sed_order_abun)
+# Statistical testing
+# Example: testing by Group
+euk_sed_asv_rel_order_results <- euk_sed_asv_rel_order_data %>%
+  group_by(Order) %>%
+  summarise(p_value = kruskal.test(Abundance ~ Lake, data = cur_data())$p.value)
+# Adjust for multiple testing
+euk_sed_asv_rel_order_results$adj_p <- p.adjust(euk_sed_asv_rel_order_results$p_value, method = "fdr")
+View(euk_sed_asv_rel_order_results)
+
+
+
+
+##Microeco####
+library(microeco)
+library(file2meco)
+library(phyloseq)
+library(FSA) # for Dunn
+library(MiscMetabar)
+###All####
+euk_asv_rel <- clean_pq(eukotu_all) # Remove any empty samples
+# Remove Border and Goose
+euk_all_rel <- euk_asv_rel %>% ps_filter(nem_id != "Semitobrilus sp. group 2" &
+                                           shared != "Semitobrilus:Island")
+
+# You need to make it so that nematode ASVs only show in sediment, not Tobrilids
+# 1. Identify nematode ASVs (adjust tax rank/name as needed)
+nematode_asvs <- rownames(tax_table(euk_all_rel)[
+  tax_table(euk_all_rel)[, "Supergroup"] == "Nematoda", 
+])
+
+# 2. Zero out nematode ASVs in Tobrilid samples only
+otu <- as.data.frame(otu_table(euk_all_rel))
+tobrilid_samples <- rownames(sample_data(euk_all_rel)[
+  sample_data(euk_all_rel)$Type == "Nematode", 
+])
+# Zero out nematodes for Tobrilid samples
+otu[nematode_asvs, tobrilid_samples] <- 0
+# 3. Replace OTU table in phyloseq object
+otu_table(euk_all_rel) <- otu_table(otu, taxa_are_rows = TRUE)
+# 4. Convert to microeco and plot as normal
+euk_all_microeco <- phyloseq2meco(euk_all_rel) # Microeco object 
+#euk_all_microeco$tax_table$Family[grepl("^f__$", euk_all_microeco$tax_table$Family)] <- "Unknown"
+# Fix unknowns across Family and Genera with Unknown
+# Choose the ranks you want to clean
+#cols_to_clean <- c("Subdivision", "Class", "Family", "Genus")  # add others if relevant
+# Pattern: _X / _XX / _X3 at end of the string
+#pattern <- "(?i)_[X]+\\d*$"
+# Do the replacement
+#tt <- euk_all_microeco$tax_table
+#tt[cols_to_clean] <- lapply(tt[cols_to_clean], function(col) {
+#  ifelse(grepl(pattern, col, perl = TRUE), "Unclassified", col)
+#})
+# Assign back to the microeco object
+#euk_all_microeco$tax_table <- tt
+
+# No unknowns in eukaryotic genera table
+# must use cal_abund to recalculate the abundance
+#euk_all_microeco$cal_abund()
+# Make grouping variable since plot_bar does not have a group function
+euk_all_microeco$sample_table$Group <- ifelse(euk_all_microeco$sample_table$Type == "Nematode", 
+                                              euk_all_microeco$sample_table$shared, 
+                                              euk_all_microeco$sample_table$Lake)
+
+# Either c__ or f__ depending on class or family; keep unknowns
+euk_all_microeco$tax_table$Subdivision[grepl("^s__$", euk_all_microeco$tax_table$Subdivision)] <- "Unclassified"
+euk_all_microeco$tax_table$Class[grepl("^c__$", euk_all_microeco$tax_table$Class)] <- "Unclassified"
+euk_all_microeco$tax_table$Family[grepl("^f__$", euk_all_microeco$tax_table$Family)] <- "Unclassified"
+euk_all_microeco$tax_table$Genus[grepl("^g__$", euk_all_microeco$tax_table$Genus)] <- "Unclassified"
+# must use cal_abund to recalculate the abundance
+euk_all_microeco$cal_abund()
+
+# Remove "none" from grouping variable
+euk_all_microeco$sample_table <- euk_all_microeco$sample_table %>% dplyr::filter(Group != "none")
+euk_all_rel_abun <- trans_abund$new(dataset = euk_all_microeco, 
+                                    taxrank = "Class", 
+                                    ntaxa = 10000002, 
+                                    groupmean = "Group", 
+                                    show = 0.01) # Only for taxa > 1%
+
+######Plot####
+# View relative abundance
+View(euk_all_rel_abun$data_abund)
+euk_all_rel_plot <- euk_all_rel_abun$plot_bar(order_x = c("Mallard's Arm", 
+                                                          "Island", 
+                                                          "Goose",
+                                                          "Kokjohn",
+                                                          "Border",
+                                                          "Tobrilus:Mallard", 
+                                                          "Semitobrilus:Mallard",
+                                                          "Tobrilus:Island", 
+                                                          "Neotobrilus:Kokjohn"))
+
+
+library(extrafont) 
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+euk_all_rel_plot_full <- euk_all_rel_plot + 
+  theme_classic2() +
+  labs(y = "Eukaryotic Relative Abundance") +
+  theme(legend.position = "none",
+        axis.text.x = element_text(family = "Arial", size = 14),
+        #axis.text.x = element_blank(),
+        axis.title.x = element_blank(),
+        axis.title.y = element_text(family = "Arial", size = 16),
+        legend.text = element_text(family = "Arial", size = 14),
+        legend.title = element_text(family = "Arial", size = 14),
+        panel.grid.major = element_blank())
+euk_all_rel_plot_full
+
+# Save to folder
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/18s_emp_nematode_and_ps_analysis/combo_all/data_analysis/figures_and_tables/rel_abun/eukaryotes_all"
+ggsave("euk_rel_class.png", 
+       plot = euk_all_rel_plot_full, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       units = "px", 
+       height = 4000, 
+       width = 7000)
+
+
+####NematodeStats####
+# DOUBLE CHECK PHYOSEQ DOESN'T CONTAIN NEMATODE ASVS
+eukotu_taxa_nem <- read.csv("euk_asv_seq_all_sediment_corrected_to_0.3g.csv", 
+                        quote = "", 
+                        sep = ",", 
+                        header = T, 
+                        row.names = 1, 
+                        check.names = F, 
+                        blank.lines.skip = FALSE)
+# Add ASV ID as column
+eukotu_taxa_nem$ASV <- rownames(eukotu_taxa_nem)
+
+eukotu_filtered_nem <- subset(eukotu_taxa_nem, select=colnames(eukotu_taxa_nem) %in% rownames(map))
+euk_nem <- eukotu_filtered_nem[,order(colnames(eukotu_filtered_nem))]
+# <- euk %>% dplyr::select(-c("I-R3-7", "I-R3-9", "I-R4-16"))
+rownames(map)==colnames(euk_nem)
+#Eukaryotic phyloseq object setup
+euk_otu_nem <- otu_table(euk_nem, taxa_are_rows = T)
+
+# REDO TREE
+#euk_tree <- ape::read.tree("euk_tree.nwk")
+euk_tax_nem <- as.matrix(eukotu_taxa_nem[173:182]) %>% phyloseq::tax_table()
+eukotu_all_nem <- phyloseq(euk_otu_nem, sample_data(map), euk_tax_nem)
+euk_nem <- eukotu_all_nem %>% ps_filter(Type == "Nematode" & 
+                                          nem_id != "none" &
+                                          nem_id != "Semitobrilus sp. group 2" &
+                                          shared != "Semitobrilus:Island")
+euk_nem_clean <- clean_pq(euk_nem)
+# Nematode microeco object 
+euk_nem_microeco <- phyloseq2meco(euk_nem_clean)
+# Either c__ or f__ or g__ depending on subdivision class or family or genus
+euk_nem_microeco$tax_table$Subdivision[grepl("^s__$", euk_nem_microeco$tax_table$Subdivision)] <- "Unclassified"
+euk_nem_microeco$tax_table$Class[grepl("^c__$", euk_nem_microeco$tax_table$Class)] <- "Unclassified"
+euk_nem_microeco$tax_table$Genus[grepl("^g__$", euk_nem_microeco$tax_table$Genus)] <- "Unclassified"
+
+# Kruskal-Wallis
+euk_nem_t1 <- trans_diff$new(dataset = euk_nem_microeco, 
+                             method = "KW",
+                             group = "shared", 
+                             p_adjust_method = "none", # Only use for Kruskal-Wallis
+                             alpha = 0.05, 
+                             taxa_level = "Subdivision") # Change to Subdivision, Class, and Genus
+View(euk_nem_t1$res_diff)
+write.csv(euk_nem_t1$res_diff, file = "euk_nem_subd_kw.csv")
+
+# All
+euk_nem_t2 <- trans_diff$new(dataset = euk_nem_microeco, 
+                             method = "KW_dunn", 
+                             group = "shared", 
+                             KW_dunn_letter = FALSE, # Get the asterisks, not the letters
+                             alpha = 0.05, 
+                             taxa_level = "Subdivision") # Change to Subdivision, Class, and Genus
+View(euk_nem_t2$res_diff)
+write.csv(euk_nem_t2$res_diff, file = "euk_nem_subd_dunn.csv")
+
+######Rel####
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+euk_nem_microeco$sample_table$Group %>% factor(., levels = c("Tobrilus:Mallard", "Semitobrilus:Mallard",
+                                                             "Tobrilus:Island", "Semitobrilus:Island", 
+                                                             "Neotobrilus:Kokjohn"))
+######RelPlot####
+euk_nem_rel <- trans_abund$new(dataset = euk_nem_microeco, taxrank = "Subdivision", ntaxa = 100, 
+                               groupmean = "shared", show = 0.01) # Only for taxa > 1%
+euk_nem_rel$data_abund[is.na(euk_nem_rel$data_abund)] <- 0
+euk_nem_rel$data_abund <- euk_nem_rel$data_abund %>% arrange(Sample, desc(Abundance))
+# Re-order factors
+euk_nem_rel_plot <- euk_nem_rel$plot_bar(order_x = c("Tobrilus:Mallard", "Semitobrilus:Mallard",
+                                                     "Tobrilus:Island", "Semitobrilus:Island", 
+                                                     "Neotobrilus:Kokjohn"))
+euk_nem_rel_abun_new <- euk_nem_rel_plot + 
+  theme_classic2() +
+  labs(y = "Eukaryotic Relative Abundance") +
+  theme(legend.position = "right",
+        #axis.text.x = element_text(angle = 0, hjust = 0.5, 
+        #                          family = "Arial", size = 7),
+        axis.text.x = element_blank(),
+        axis.title.x = element_blank(),
+        axis.title.y = element_text(family = "Arial", size = 14),
+        panel.grid.major = element_blank())
+euk_nem_rel_abun_new
+# Save images
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/18s_emp_nematode_and_ps_analysis/combo_all/data_analysis/figures_and_tables/rel_abun/eukaryotes_all"
+ggsave("euk_nem_rel_abun_new.png", plot = euk_nem_rel_abun_new, path = path, device='png', dpi=700,
+       units = "px", height = 4010, width = 6300)
+
+
+
+####SedimentStats####
+library(MiscMetabar)
+euk_sed_asv_rel <- eukotu_all %>% ps_filter(Type == "Sediment")
+euk_sed_asv_rel <- clean_pq(euk_sed_asv_rel)
+# Microeco object
+euk_sed_microeco <- phyloseq2meco(euk_sed_asv_rel)
+# Either c__ or f__ or g__ depending on class or family or genus
+euk_sed_microeco$tax_table$Subdivision[grepl("^s__$", euk_sed_microeco$tax_table$Subdivision)] <- "Unclassified"
+euk_sed_microeco$tax_table$Class[grepl("^c`__$", euk_sed_microeco$tax_table$Class)] <- "Unclassified"
+euk_sed_microeco$tax_table$Genus[grepl("^g__$", euk_sed_microeco$tax_table$Genus)] <- "Unclassified"# No unknowns in eukaryotic genera table
+# must use cal_abund to recalculate the abundance
+euk_sed_microeco$cal_abund()
+# Kruskal-Wallis Test
+euk_sed_t1 <- trans_diff$new(dataset = euk_sed_microeco, 
+                             method = "KW", 
+                             group = "Lake", 
+                             p_adjust_method = "none", # Only use for Kruskal-Wallis
+                             alpha = 0.05, 
+                             taxa_level = "Class") # Choose either subdivision or class or genus
+
+View(euk_sed_t1$res_diff)
+write.csv(euk_sed_t1$res_diff, "euk_sed_class.csv")
+
+
+# All
+euk_sed_t2 <- trans_diff$new(dataset = euk_sed_microeco, 
+                             method = "KW_dunn", 
+                             group = "Lake", 
+                             KW_dunn_letter = FALSE, # Get the asterisks, not the letters
+                             alpha = 0.05, 
+                             taxa_level = "Class")
+View(euk_sed_t2$res_diff)
+write.csv(euk_sed_t2$res_diff, "euk_sed_dunn_class.csv")
+
+
+######RelPlot####
+euk_sed_rel <- trans_abund$new(dataset = euk_sed_microeco, taxrank = "Genus", ntaxa = 1000000, 
+                               groupmean = "Lake", show = 0.005) # Only for taxa > 1%
+euk_sed_rel$data_abund[is.na(euk_sed_rel$data_abund)] <- 0
+euk_sed_rel$data_abund <- euk_sed_rel$data_abund %>% arrange(Sample, desc(Abundance))
+# View abundance of each taxa
+View(euk_sed_rel$data_abund)
+# Re-order factors
+euk_sed_rel_plot <- euk_sed_rel$plot_bar(order_x = c("Mallard's Arm", "Island", "Kokjohn"))
+euk_sed_rel_abun_new <- euk_sed_rel_plot + 
+  theme_classic2() +
+  labs(y = "Eukaryotic Relative Abundance") +
+  theme(legend.position = "right",
+        #axis.text.x = element_text(angle = 0, hjust = 0.5, 
+        #                          family = "Arial", size = 10.2),
+        axis.text.x = element_blank(),
+        axis.title.x = element_blank(),
+        axis.title.y = element_text(family = "Arial", size = 14),
+        panel.grid.major = element_blank())
+euk_sed_rel_abun_new
+# Save images
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/18s_emp_nematode_and_ps_analysis/combo_all/data_analysis/figures_and_tables/rel_abun/eukaryotes_all"
+ggsave("euk_sed_rel_abun_new.png", plot = euk_sed_rel_abun_new, path = path, device='png', dpi=700,
+       units = "px", height = 4010, width = 6300)
+
+####Venn####
+######All####
+library(MiscMetabar)
+library(microeco)
+library(file2meco)
+library(phyloseq)
+euk_asv_rel <- clean_pq(eukotu_all) # Remove any empty samples
+# Remove Border and Goose
+euk_all_rel <- euk_asv_rel %>% ps_filter(Lake != "Border" & Lake != "Goose" &
+                                           shared != "Semitobrilus:Island" &
+                                           nem_id != "Semitobrilus sp. group 2")
+# 1. Identify nematode ASVs (adjust tax rank/name as needed)
+nematode_asvs <- rownames(tax_table(euk_all_rel)[
+  tax_table(euk_all_rel)[, "Supergroup"] == "Nematoda", 
+])
+
+# 2. Zero out nematode ASVs in Tobrilid samples only
+otu <- as.data.frame(otu_table(euk_all_rel))
+tobrilid_samples <- rownames(sample_data(euk_all_rel)[
+  sample_data(euk_all_rel)$Type == "Nematode", 
+])
+# Zero out nematodes for Tobrilid samples
+otu[nematode_asvs, tobrilid_samples] <- 0
+# 3. Replace OTU table in phyloseq object
+otu_table(euk_all_rel) <- otu_table(otu, taxa_are_rows = TRUE)
+# Prune ASVs that are now all zero
+euk_all_rel <- prune_taxa(taxa_sums(euk_all_rel) > 0, euk_all_rel)
+
+# Also prune any empty samples just in case
+euk_all_rel <- prune_samples(sample_sums(euk_all_rel) > 0, euk_all_rel)
+
+euk_all_microeco <- phyloseq2meco(euk_all_rel) # Microeco object 
+
+#######Plot######
+euk_all_microeco_tmp <- euk_all_microeco$merge_samples("Type")
+euk_all_venn <- trans_venn$new(euk_all_microeco_tmp, ratio = "numratio")
+euk_all_venn_plot <- euk_all_venn$plot_venn(text_size = 5.5)
+euk_all_venn_plot 
+
+# Path and save
+path <- "C:/Users/ricky/OneDrive - University of Florida/SALCI_2.0/figures_and_tables/supp_fig1"
+ggsave("euk_all_venn.png", 
+       plot = euk_all_venn_plot, 
+       path = path, 
+       device = 'png', 
+       dpi = 700)
+
+# Border and Goose
+euk_asv_rel <- clean_pq(eukotu_all) # Remove any empty samples
+# Border and Goose
+
+# 1. Identify nematode ASVs (adjust tax rank/name as needed)
+nematode_asvs <- rownames(tax_table(euk_asv_rel)[
+  tax_table(euk_all_rel)[, "Supergroup"] == "Nematoda", 
+])
+
+# 2. Zero out nematode ASVs in Tobrilid samples only
+otu <- as.data.frame(otu_table(euk_asv_rel))
+tobrilid_samples <- rownames(sample_data(euk_all_rel)[
+  sample_data(euk_all_rel)$Type == "Nematode", 
+])
+# Zero out nematodes for Tobrilid samples
+otu[nematode_asvs, tobrilid_samples] <- 0
+# 3. Replace OTU table in phyloseq object
+otu_table(euk_all_rel) <- otu_table(otu, taxa_are_rows = TRUE)
+
+# Prune ASVs that are now all zero
+euk_all_rel <- prune_taxa(taxa_sums(euk_all_rel) > 0, euk_all_rel)
+
+# Also prune any empty samples just in case
+euk_all_rel <- prune_samples(sample_sums(euk_all_rel) > 0, euk_all_rel)
+
+# Combine Border and Goose with nems
+nematodes <- taxa_names(subset_taxa(euk_all_rel))
+nematode_taxa <- taxa_names(subset_taxa(euk_all_rel), Class == "Nematoda") 
+
+
+# Nem phyloseq
+euk_all_microeco <- phyloseq2meco(euk_all_rel) # Microeco object 
+# Which nematode ASVs are unique
+euk_all_diff <- as.data.frame(setdiff(euk_all_venn$data_details$Nematode, 
+                                      euk_all_venn$data_details$Sediment))
+View(euk_all_diff)
+
+######Sediment####
+eukasv_sed <- clean_pq(eukasv_sed)
+eukasv_sed <- eukasv_sed %>% ps_filter(Lake != "Border" & Lake != "Goose")
+euk_sed_microeco <- phyloseq2meco(eukasv_sed)
+# sed venn
+euk_sed_microeco_tmp <- euk_sed_microeco$merge_samples("Lake")
+euk_sed_venn <- trans_venn$new(euk_sed_microeco_tmp, ratio = "seqratio")
+euk_sed_venn$plot_venn()
