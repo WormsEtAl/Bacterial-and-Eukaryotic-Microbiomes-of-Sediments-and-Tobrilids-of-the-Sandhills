@@ -1,0 +1,163 @@
+source activate qiime2-amplicon-2024.5
+#Check number of cores
+nproc --all
+#256 in new RON Server
+
+#Check subsample reads; illumina reads may have been duplicated. Send email to Jeff
+#/home/share/groups/hcgs/projects/Dorota-Porazinska/subsample_reads.py
+cp /home/share/groups/hcgs/projects/Dorota-Porazinska/subsample_reads.py /home/users/rcritchfield/deblur/deblur_salci
+#Put command in working directory
+
+#Check duplicate headers
+"zcat " + /home/users/rcritchfield/deblur/deblur_salci/reads + "| seqtk sample -s100  - " + amount + " | gzip - >" + /home/users/rcritchfield/deblur/deblur_salci
+zcat /home/users/rcritchfield/deblur/deblur_salci/deduplicated_fastq/duplicates_removed | seqtk sample -s100  -  amount | gzip - > /home/users/rcritchfield/deblur/deblur_salci/deduplicated_fastq/reads_sub
+
+
+conda activate seqtk-1.4
+python3 subsample_reads.py forward reverse amoun
+python3 subsample_reads.py reads amoun
+
+#Make sure reads directory is available
+#Always check primer dimers
+
+#Check to make sure all program 
+
+
+#change TMP directory
+TMPDIR=/home/users/rcritchfield/tmp
+#Import forward only reads into qiime
+qiime tools import \
+ --type 'SampleData[PairedEndSequencesWithQuality]' \
+ --input-path duplicated \
+ --input-format CasavaOneEightSingleLanePerSampleDirFmt \
+ --output-path 16s_deblur_demux.qza 
+ 
+#Visualize the imported reads for quality and decide where to trim primer.  
+qiime demux summarize \
+--i-data 16s_deblur_demux.qza \
+--o-visualization 16s_deblur_demux.qzv
+
+#trim the sequences
+
+qiime cutadapt trim-paired \
+--i-demultiplexed-sequences 16s_deblur_demux.qza \
+--p-cores 32 \
+--p-front-f GTGCCAGCMGCCGCGGTAA \
+--p-front-r CCGYCAATTYMTTTRAGTTT  \
+--o-trimmed-sequences 16s-primer-trimmed.qza \
+--verbose
+
+qiime cutadapt trim-paired \
+--i-demultiplexed-sequences 16s-primer-trimmed.qza \
+--p-cores 32 \
+--p-adapter-f AAACTYAAAKRAATTGRCGG \
+--p-front-f GTGCCAGCMGCCGCGGTAA \
+--p-front-r CCGYCAATTYMTTTRAGTTT \
+--p-adapter-r TTACCGCGGCKGCTGGCAC \
+--o-trimmed-sequences 16s_Bacteria_trimmed-seqs.qza \
+--verbose 
+
+#visualize
+ qiime demux summarize \
+ --i-data 16s_Bacteria_trimmed-seqs.qza \
+ --o-visualization 16s_Bacteria_trimmed-seqs.qzv
+ 
+#join sequences
+qiime vsearch merge-pairs \
+--i-demultiplexed-seqs 16s_Bacteria_trimmed-seqs.qza \
+--output-dir trimmed-joined \
+--p-threads 32
+
+#visualize
+qiime demux summarize \
+--i-data trimmed-joined/merged_sequences.qza \
+--o-visualization merged_sequences.qzv
+#QUALITY FILTER, consider using threads
+nohup qiime quality-filter q-score \
+--i-demux trimmed-joined/merged_sequences.qza \
+--p-min-quality 30 \
+--o-filtered-sequences Bacteria-merged-filtered.qza \
+--o-filter-stats Bacteria-merged-filter-stats.qza \
+--verbose &
+#visualize
+ qiime demux summarize \
+ --i-data Bacteria-merged-filtered.qza \
+ --o-visualization Bacteria-merged-filtered.qzv
+qiime metadata tabulate \
+  --m-input-file Bacteria-merged-filter-stats.qza \
+  --o-visualization Bacteria-merged-filter-stats.qzv
+
+#Deblur to denoise
+#Use dada2 instead
+nohup qiime deblur denoise-16S \
+      --i-demultiplexed-seqs Bacteria-merged-filtered.qza \
+      --p-trim-length 368 \
+      --p-sample-stats \
+      --p-jobs-to-start 154 \
+      --o-stats deblur-stats.qza \
+      --o-representative-sequences rep-seqs-deblur.qza \
+      --o-table table-deblur.qza \
+	  --verbose
+
+qiime deblur visualize-stats \
+       --i-deblur-stats deblur-stats.qza \
+       --o-visualization deblur-stats.qzv
+
+qiime feature-table tabulate-seqs \
+       --i-data rep-seqs-deblur.qza \
+       --o-visualization rep-seqs-deblur.qzv
+
+	   
+# Export rep-seq to get fasta file so you can actually use it.
+qiime tools export \
+--input-path rep-seqs-deblur.qza \
+--output-path Bacteria-seqs 
+
+# REPRESENTATIVE SEQUENCES, name is dna-sequence.fasta here
+ASV OTU table codes
+qiime tools export \
+--input-path table-deblur.qza \
+--output-path Bacteria-exported-feature-table
+# Convert to ASV table
+biom convert \
+-i Bacteria-exported-feature-table/feature-table.biom \
+-o bac_asv_table.tsv --to-tsv #ASV TABLE FINAL
+
+#blastn for asv file
+nohup blastn \
+-query Bacteria-seqs/dna-sequences.fasta \
+-subject /home/users/rcritchfield/databases/full_databases/SILVA_138.2_SSURef_NR99_tax_silva.fasta \
+-out 2_years_16s_nem_blastn_results_silva_v138_1.txt.txt \
+-max_target_seqs 1 -outfmt "6 qseqid sseqid qlen slen pident qcovs mismatch length gaps qstart qend sstart send bitscore evalue" &
+  #Maybe consider 5 max_target_seqs. Top 5 hits based on the e-score.
+
+# Set up mapping file with sample names and biogeochemistry
+# Set up bac_asv_table.txt and include the qlen, slen, etc. from the blastn results file in the ASV table file. Also include sequences from 
+# You may have to extract the ASV name and sequence in this script
+
+import pandas as pd
+from Bio import SeqIO
+
+def merge_fasta_to_tsv(fasta_file, tsv_file, output_file):
+    # Parse the FASTA file
+    asv_sequences = {record.id: str(record.seq) for record in SeqIO.parse(fasta_file, "fasta")}
+    # Load the TSV file
+    df = pd.read_csv(tsv_file, sep='\t')
+    # Add sequences to the DataFrame
+    df['Sequence'] = df['ASV'].map(asv_sequences)
+    # Save the updated DataFrame
+    df.to_csv(output_file, sep='\t', index=False)
+
+# Example usage
+merge_fasta_to_tsv('16s-dna-sequences.fasta', 'bac_asv_table.tsv', 'updated_bac_asv_table.tsv')
+
+
+1.) After getting salci_3.0_16s_nem_blastn_results_silva_v138_1.txt, open in excel
+2.) Sort by  species, then accession number and maybe sample (border, bean, gimlet, wjhatever)
+3.) Put sample names at the top row, next to the taxononomy information
+4.) Names of samples have to match mapping file
+5.) Trophic group: either run asv_tax file in NINJA (would have to put sample names in rows and species in columns) or search taxa by taxa the trophic group. Paula doesn't necessarily recommend this step if ou don'tneed it.
+6.) NINJa doesn't return animal parasites. 
+Nemaplex is good for searching nematodes
+
+place average number of reads at bottom of sheet
