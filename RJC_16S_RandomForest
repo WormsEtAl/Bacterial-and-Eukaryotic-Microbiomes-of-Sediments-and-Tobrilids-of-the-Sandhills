@@ -1,0 +1,705 @@
+library(tidyverse)
+library(phyloseq)
+library(microViz)
+library(zCompositions)
+library(compositions)
+library(vegan)
+###Mapping and ASV Tables####
+#####Bacteria####
+mapping <- read.csv("salci_all_bac_metadata.csv", 
+                    quote = "", 
+                    sep = ",", 
+                    header = T, 
+                    row.names = 1, 
+                    check.names = F,
+                    blank.lines.skip = FALSE)
+map <- mapping[order(rownames(mapping)),] #Final mapping data frame
+map$id <- rownames(map)
+map$Rep <- as.factor(map$Rep)
+#ASV tables from all lakes
+#YOU HAVE TO MAKE SURE THERE ARE NO ROW DUPLICATES
+bacasv_taxa <- read.csv("bac_asv_all_nemiment_corrected_to_0.3g.csv", 
+                        quote = "", 
+                        row.names = 1, 
+                        sep = ",", 
+                        header = T, 
+                        check.names = F, 
+                        blank.lines.skip = FALSE)
+#rownames(bacasv_taxa) <- bacasv_taxa$ASV
+
+#####Alpha Diversity####
+#Plot richness early, BEFORE GDM AND POST-HOC
+#Bacterial info
+library(glmmTMB)
+library(car)
+library(emmeans)
+library(DHARMa)
+library(multcomp)
+library(ggpubr)
+# Make sure asv table matches mapping file
+bacasv_filtered <- subset(bacasv_taxa, select=colnames(bacasv_taxa) %in% rownames(map))
+bac <- bacasv_filtered[,order(colnames(bacasv_filtered))] # Bacterial ASV table with ordered columns
+rownames(map)==colnames(bac) # Check if mapping file matches asv table
+
+# Bacterial phyloseq object setup
+bac_asv <- otu_table(as.matrix(bac), taxa_are_rows = T)
+bac_tax <- as.matrix(bacasv_taxa[174:180]) %>% tax_table()
+bacasv_all <- phyloseq(bac_asv, sample_data(map), bac_tax) # Bacteral phyloseq object
+
+# alpha stats
+bac_alpha <- estimate_richness(bacasv_all, measures=c("Observed","Shannon"))
+
+###construct data frame for statistic test among Treatment
+order_alpha_bac <- bac_alpha[order(rownames(bac_alpha)),]
+bac_alpha_stat <- cbind(order_alpha_bac, map)
+bac_alpha_stat$facet = factor(bac_alpha_stat$Type, levels = c("nemiment", "Nematode"))
+
+# Nematode only
+bac_alpha_stat_nem <- dplyr::filter(bac_alpha_stat, Type == "Nematode")
+# nemiment only
+bac_alpha_stat_nem <- dplyr::filter(bac_alpha_stat, Type == "nemiment")
+bac_alpha_stat_nem <- bac_alpha_stat_nem[order(bac_alpha_stat_nem$Type, decreasing = TRUE),]
+#euk_alpha_stat <- factor(euk_alpha_stat$Type, levels = c("nemiment", "Nematode"))
+
+# Nem_id only
+bac_alpha_stat_nem_nem_id_only <- bac_alpha_stat_nem %>% dplyr::filter(nem_id != "none" 
+                                                                       & nem_id != "Semitobrilus sp. group 2")
+bac_alpha_stat_nem_nem_id_only$nem_id <- factor(bac_alpha_stat_nem_nem_id_only$nem_id, 
+                                                levels = c("Tobrilus sp. group 1", 
+                                                           "Semitobrilus sp. group 1", 
+                                                           "Neotobrilus sp. group 1"))
+
+#####Eukaryotes Map####
+mapping_euk <- read.csv("C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/18s_emp_nematode_and_ps_analysis/combo_all/data_analysis/salci_all_euk_metadata.csv",quote="", sep=",", 
+                    header=T, row.names=1, check.names=F, blank.lines.skip = FALSE)
+map_euk <- mapping_euk[order(rownames(mapping_euk)),]
+map_euk$id <- rownames(map_euk)
+map_fixed <- map_euk %>% dplyr::filter(id != "I-R3-7" & id != "I-R3-9" & id != "I-R4-16")
+#ASV tables from all lakes
+eukotu_taxa <- read.csv("C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/18s_emp_nematode_and_ps_analysis/combo_all/data_analysis/euk_asv_seq_all_nemiment_corrected_to_0.3g_and_nemsfornem.csv", quote="", sep=",", 
+                        header=T, row.names=1, check.names=F, blank.lines.skip = FALSE)
+eukotu_taxa$ASV <- rownames(eukotu_taxa)
+eukotu_taxa_fixed <- eukotu_taxa %>% dplyr::select(-c("I-R3-7", "I-R3-9", "I-R4-16"))
+# Eukaryotic mapping info
+eukotu_filtered <- subset(eukotu_taxa, select=colnames(eukotu_taxa) %in% rownames(map_euk))
+euk <- eukotu_filtered[,order(colnames(eukotu_filtered))]
+euk_fixed <- euk %>% dplyr::select(-c("I-R3-7", "I-R3-9", "I-R4-16"))
+rownames(map_fixed)==colnames(euk_fixed)
+
+# Eukaryotic phyloseq object setup
+euk_otu <- otu_table(euk_fixed, taxa_are_rows = T)
+#euk_tax <- as.matrix(eukotu_taxa_fixed[173:181]) %>% tax_table()
+euk_tax <- as.matrix(eukotu_taxa_fixed[170:179]) %>% tax_table()
+eukotu_all <- phyloseq(euk_otu, sample_data(map_euk), euk_tax) # Eukaryotic phyloseq object
+
+#alpha stats
+euk_alpha <- estimate_richness(eukotu_all, measures=c("Observed","Shannon"))
+###construct data frame for statistic test among Treatment
+order_alpha_euk <- euk_alpha[order(rownames(euk_alpha)),]
+euk_alpha_stat <- cbind(order_alpha_euk, map_fixed)
+euk_alpha_stat$facet = factor(euk_alpha_stat$Type, levels = c("nemiment", "Nematode"))
+
+euk_alpha_stat_nem <- dplyr::filter(euk_alpha_stat, Type == "Nematode")
+
+euk_alpha_stat_nem <- dplyr::filter(euk_alpha_stat, Type == "nemiment")
+euk_alpha_stat_nem <- euk_alpha_stat_nem[order(euk_alpha_stat_nem$Type, decreasing = TRUE),]
+#euk_alpha_stat <- factor(euk_alpha_stat$Type, levels = c("nemiment", "Nematode"))
+euk_alpha_stat_nem_nem_id_only <- euk_alpha_stat_nem %>% dplyr::filter(nem_id != "none" 
+                                                                       & nem_id != "Semitobrilus sp. group 2")
+euk_alpha_stat_nem_nem_id_only$nem_id <- factor(euk_alpha_stat_nem_nem_id_only$nem_id, 
+                                                levels = c("Tobrilus sp. group 1", 
+                                                           "Semitobrilus sp. group 1", 
+                                                           "Neotobrilus sp. group 1"))
+
+
+# Mapping files and alpha diversity
+#Consider removing them
+bac_alpha_stat_nem <- dplyr::filter(bac_alpha_stat, Type == "nemiment")
+# Keep border and goose
+#bac_alpha_stat_nem <- bac_alpha_stat_nem %>% dplyr::filter(Lake != "Border" & Lake != "Goose")
+
+euk_alpha_stat_nem <- dplyr::filter(euk_alpha_stat, Type == "nemiment")
+# Nematode too
+bac_alpha_stat_nem <- dplyr::filter(bac_alpha_stat, Type == "Nematode")
+map_nem <- map %>% dplyr::filter(Type == "Nematode")
+bac_alpha_stat_nem$Rep <- as.factor(bac_alpha_stat_nem$Rep)
+
+#euk_alpha_stat_nem <- euk_alpha_stat_nem %>% dplyr::filter(Lake != "Border" & Lake != "Goose")
+
+map_nem <- map %>% dplyr::filter(Type == "nemiment")
+#map_nem <- map_nem %>% dplyr::filter(Lake != "Border" & Lake != "Goose")
+# Add nemiment info from bacteria and eukaryotes
+map_nem$BacnemRichness <- as.numeric(bac_alpha_stat_nem$Observed)
+map_nem$BacnemShannon <- as.numeric(bac_alpha_stat_nem$Shannon)
+map_nem$EuknemRichness <- as.numeric(euk_alpha_stat_nem$Observed)
+map_nem$EuknemShannon <- as.numeric(euk_alpha_stat_nem$Shannon)
+
+
+bac_alpha_stat_nem$Rep <- as.factor(bac_alpha_stat_nem$Rep)
+euk_alpha_stat_nem$Rep <- as.factor(euk_alpha_stat_nem$Rep)
+
+# Add nemiment info to nem data frame
+map_nem$BacnemRich <- bac_alpha_stat_nem$Observed[match(paste(map_nem$Rep, map_nem$Lake), 
+                                                                paste(bac_alpha_stat_nem$Rep, bac_alpha_stat_nem$Lake))] # COmbine nem rich with nem data frame
+
+map_nem$BacnemShan <- bac_alpha_stat_nem$Shannon[match(paste(map_nem$Rep, map_nem$Lake), 
+                                                             paste(bac_alpha_stat_nem$Rep, bac_alpha_stat_nem$Lake))] # COmbine nem rich with nem data frame
+#Add Nematode richness and Shannon
+
+map_nem$BacNemRich <- bac_alpha_stat_nem$Observed
+map_nem$BacNemShan <- bac_alpha_stat_nem$Shannon
+# COmbine nem rich with nem data frame
+ 
+###Nem####
+#####CorPlot####
+####Add diversity to map_nem or map_nem and then run this. 
+#Add diversity and Seperate habitat types
+#pH, potassium, magnesium, zinc, nitrate, organic matter, calcium, nemiment Richness
+#Consider removing them
+
+#Change to map_nem or map_nem
+nem_id = as.factor(map_nem$nem_id)
+Lake = as.factor(map_nem$Lake)
+#Do not use nem_id or Lake until Random Forest
+Potassium = as.numeric(map_nem$Potassium)
+Nitrate=as.numeric(map_nem$Nitrate)
+Calcium=as.numeric(map_nem$Calcium)
+Magnesium=as.numeric(map_nem$Magnesium)
+#Manganese=as.numeric(map_nem$Manganese_ppm_Mn)
+#Sodium=as.numeric(map_nem$Sodium_ppm_Na)
+pH=as.numeric(map_nem$pH)
+#CEC=as.numeric(map_nem$CEC_Sum_of_Cations_me_100g)
+#Salt=as.numeric(map_nem$`1:1_S_Salts_mmho/cm`)
+#Chloride=as.numeric(map_nem$Chloride_ppm)
+#Boron=as.numeric(map_nem$Boron_ppm_B)
+#Sulfate=as.numeric(map_nem$Sulfate_S_ppm_S)
+#Copper=as.numeric(map_nem$Copper_ppm_Cu)
+#Iron=as.numeric(map_nem$Iron_ppm_Fe)
+Organic_Matter = as.numeric(map_nem$Organic_Matter)
+Zinc = as.numeric(map_nem$Zinc)
+
+# ensure matrices are 0-1 scaled; change to map_nem_corplot_BASIN NAME
+scale01 <- function(x){x/max(x)}
+#Eukaryotic_Diversity <- scale01(map_nem$Euk_Shannon)
+#colnames(Euk_Shannon)[colnames(Euk_Shannon) == 'Shannon'] <- 'Euk_Shannon'
+BacNemRichness <- scale01(map_nem$BacNemRichness)
+BacNemShannon <- scale01(map_nem$BacNemRichness)
+#map_nem$BacnemRichness <- map_nem$BacnemRich[match(map_nem$Rep, map_nem$Rep)] # COmbine nem rich with nem data frame
+#map_nem$BacnemShannon <- map_nem$BacnemShan[match(map_nem$Rep, map_nem$Rep)]
+
+BacnemRichness <- scale01(map_nem$BacnemRichness)
+BacnemShannon <- scale01(map_nem$BacnemShannon)
+# Add eukaryotic nemiment and nematode richness and shannon
+EukNemRichness <- scale01(map_nem$EukNemRichness)
+EukNemShannon <- scale01(map_nem$EukNemShannon)
+#Variables co-correlation plot
+#Zinc, nem_id, potassium, chloride, nitrate, magnesium, and lake all unsig according to random forest
+# Remove zinc, calcium, and nitrate
+nonzero.numericvars = as.data.frame(cbind(nem_id, Lake, pH, Potassium, Magnesium, Organic_Matter, 
+                                          BacNemRichness, BacnemRichness, EukNemRichness))
+#nonzero.numericvars has to be a data frame for Random Forest  
+# Eukaryotic_Diversity,Bacterial_Diversity)
+library(corrplot)
+vars_cor <- cor(nonzero.numericvars[,3:9], method="pearson")
+testRes = cor.mtest(vars_cor, conf.level = 0.95)
+corrplot(vars_cor, type = "upper", diag = F, tl.col = "black", p.mat = testRes$p, sig.level = 0.05)
+#pH associated with sodium potassium, salt, chloride, boron, sulfate, and copper.
+#Eukaryotic diversity slightly associated with pH, sodium, etc. as well.
+#nem_id negatively associated with ph, sodium, etc.
+
+#####Random Forest####
+# Data for randomForest analysis
+colnames(map_nem)
+# pH+Potassium+Sodium+Sulfate+Chloride+Boron+Magnesium+Manganese+Organic_Matter+Nitrate+Zinc
+
+
+# Set up seed and model
+#$Lake=as.factor(sub.fauna.dat.nem$Lake)
+
+#############################Random Forest
+# randomForest
+# Several of these packages need to be installed from source in R 4.5
+# install.packages("rfUtilities_2.1-5.tar.gz", repos = NULL, type="source")
+library(rfUtilities)
+library(rfPermute)
+library(caTools)
+library(caret)
+library(randomForest)
+library(ranger)
+library(vip)
+library(Metrics)
+library(ROCR)
+
+###For classification models, the test and train sets are 100% necessary
+#For random forest regression you use the data without splitting. Verify model via error rates (oob error)
+summary(map_nem)
+colnames(map_nem)
+
+map_nem$shared <- as.factor(map_nem$shared)
+
+# Tune mtry starting from the default value
+rf_nem_df_mtry <- map_nem %>% dplyr::select(BacnemRich, shared, pH, Potassium, Copper, Zinc, Organic_Matter, Calcium)
+
+
+set.seed(123)
+best_nem_mtry <- tuneRF(x = rf_nem_df_mtry,
+                        y = map_nem$BacNemRich,
+                        stepFactor = 4,   # Factor to increase/decrease mtry at each step
+                        improve = 0.01,     # Minimum improvement in OOB error to keep going
+                        ntreeTry = 999,     # Number of trees at tuning step
+                        trace = TRUE,       # Print the progress
+                        plot = TRUE,
+                        doBest = TRUE)
+
+print(best_nem_mtry) # mtry = 8 for all
+
+#library(rpart)
+#sub.fauna.dat.nem <- sub.fauna.dat.nem %>% dplyr::rename("Nematode Identity" = nem_id)
+####Model######
+rf_nem_df$shared <- as.factor(rf_nem_df$shared)
+
+
+#BacNemRich~BacnemRich+shared+pH+Potassium+Sulfate+Sodium+
+#Boron+Magnesium+Manganese+Zinc
+
+# magnesium and 
+map_nem$shared <- as.factor(map_nem$shared)
+# Rename column
+map_nem <- map_nem %>% rename(NemLake = shared)
+
+set.seed(2345)
+whole_community_model_nematode_bacteria = randomForest(
+  BacNemRich~BacSedRich+NemLake+pH+Potassium+ 
+    Copper+Zinc+Organic_Matter+Calcium,
+  data = map_nem, 
+  keep.forest = TRUE, 
+  #mtry = 8,
+  importance = TRUE, 
+  ntree = 1500
+)
+whole_community_model_nematode_bacteria
+# Type of random forest: regression
+# Number of trees: 1500
+# No. of variables tried at each split: 2
+
+# Mean of squared residuals: 536.3499
+# % Var explained: 9.75
+
+library(rankimp)
+bac_nem_rf_J <- importance_judges(whole_community_model_nematode_bacteria,
+                                  methods = c("permutation", "mdi"),
+                                  data = map_nem,
+                                  target = "BacNemRich")
+bac_nem_rf_J
+bac_nem_rf_imp_stability_cr <- consensus_rank(bac_nem_rf_J)
+bac_nem_rf_imp_stability_cr$ranking
+bac_nem_rf_cr <- item_consensus(bac_nem_rf_imp_stability_cr)
+bac_nem_rf_cr
+
+# Rank confidence sets
+set.seed(123)
+bac_nem_rf_cb <- rank_confsets(bac_nem_rf_imp_stability_cr, n_boot = 500)
+bac_nem_rf_cb
+
+# Plot consensus ranking
+autoplot(bac_nem_rf_cb) + 
+  theme(plot.title = element_text(hjust = 1.0),
+        axis.text.x = element_text(family = "Arial", size = 14),
+        axis.text.y = element_text(family = "Arial", size = 14),
+        title = element_text(family = "Arial", size = 14)) +
+  labs(title = "Variables of the Random Forest Model Examining Bacterial Nematode Richness")
+
+
+
+
+bac_nem_rf_plot <- randomForest::varImpPlot(whole_community_model_nematode_bacteria,
+                                            sort = TRUE,
+                                            main = NULL,
+                                            type = 1,
+                                            pt.cex = 4,
+                                            family = "Arial")
+
+
+
+# find number of trees that produce lowest test MSE
+which.min(whole_community_model_nematode_bacteria$mse)
+# 3
+
+# find RMSE of best model
+sqrt(whole_community_model_nematode_bacteria$mse[which.min(whole_community_model_nematode_bacteria$mse)]) 
+# 21.56865
+
+# Plot the error vs the number of trees graph
+plot(whole_community_model_nematode_bacteria)
+
+#(out of bag error)
+oob=(whole_community_model_nematode_bacteria$mse)
+1-mean(oob)
+mean(oob)
+#nem
+# -501.6856
+#oob mean is 502.6856
+
+######Significance######
+str(sub.fauna.dat.nem)
+set.seed(1234)
+#BacNemRichness~BacnemRichness+nem_id+pH+Potassium+Sodium+Sulfate+Chloride+Boron+Magnesium+Manganese+
+#Organic_Matter+Nitrate+Zinc
+rf.perm1.bacteria.nem <- rf.significance(t, 
+                                         sub.fauna.dat.nem[c("BacNemRichness", "shared", "BacnemRichness",
+                                                             "pH", "Potassium", "Sodium", "Sulfate", "Chloride",
+                                                             "Boron", "Magnesium", "Manganese", "Nitrate", "Zinc")], 
+                                         nperm = 9999,
+                                         mtry = 5,
+                                         ntree = 1500)
+
+rf.perm1.bacteria.nem
+save.image("bac_nem_randomForest.RData")
+# Number of permutations:  9999 
+# p-value:  0.001 
+# Model signifiant at p = 0.001  
+# Model R-square:  0.1094133   
+# Random R-square:  -0.1906391   
+# Random R-square variance:  0.005949806   
+
+######Permute######
+# estimate significance of importance metrics, switch out for bacteria and eukaryotes
+#Bacterial_Diversity~nem_id+Lake+Bacnem_Diversity+pH+Potassium+Magnesium+Organic_Matter+Calcium+Nitrate+Zinc
+set.seed(5678)
+bac_fit1_rp <- rfPermute(BacNemRich~BacnemRich+shared+pH+Potassium+ 
+                           Copper+Zinc+Organic_Matter+Calcium, 
+                         ntree = 1500,
+                        #mtry = 8,
+                         num.rep = 999, # num.cores = 3,
+                         data = map_nem)
+bac_fit1_rp$pval
+bac_fit1_rp$rf
+sqrt(bac_fit1_rp$rf$mse[which.min(bac_fit1_rp$rf$mse)]) # 22.87821
+# Plot the importance null distribution
+#plotNull(bac_fit1_rp)
+#nem
+# Type of random forest: regression
+# Number of trees: 1500
+# No. of variables tried at each split: 2
+# Mean of squared residuals: 535.808
+# % Var explained: 9.84
+
+
+
+# plot the scaled importance distributions and highlight significant predictors
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.bac_nem_rp_plot
+plotImportance(bac_fit1_rp, scale = TRUE)
+
+bac_nem_rf_plot <- randomForest::varImpPlot(whole_community_model_nematode_bacteria,
+                         sort = TRUE,
+                         main = NULL,
+                         type = 1,
+                         pt.cex = 4,
+                         family = "Arial")
+bac_nem_rf_plot
+
+path <- "C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/RandomForest/Bacteria/Nematode/"
+ggsave("bac_nem_rf_plot_with_bac_nem_richness.png", plot = bac_nem_rf_plot, path = path, device='png', dpi=700)
+
+
+# plot the scaled importance distributions and highlight significant predictors
+#RMSE is more usful than IncNodePurity for determining what is important for nematode diversity, in this case.
+par(family = "Arial")
+
+plotImportance(bac_fit1_rp, scale = TRUE) +
+  theme_classic()
+save.image("bac_nem_randomForest.RData")
+
+
+##Sed####
+#####CorPlot####
+####Add diversity to map_sed or map_sed and then run this. 
+#Add diversity and Seperate habitat types
+#Zinc, sed_id, potassium, chloride, nirate, magnesium, and lake all unsig according to random forest
+#Consider removing them
+bac_alpha_stat_sed <- dplyr::filter(bac_alpha_stat, Type == "sediment")
+euk_alpha_stat_sed <- dplyr::filter(euk_alpha_stat, Type == "sediment")
+
+# Keep Border and Goose
+#bac_alpha_stat_sed <- bac_alpha_stat_sed %>% dplyr::filter(Lake != "Border" & Lake != "Goose")
+
+map_sed <- map %>% dplyr::filter(Type == "Sediment")
+# Keep Border and Goose and add shannon to map_sed
+#euk_alpha_stat_sed <- euk_alpha_stat_sed %>% dplyr::filter(Lake != "Goose" & Lake != "Border")
+#map_sed <- map_sed %>% dplyr::filter(Lake != "Border" & Lake != "Goose")
+map_sed$BacsedRich <- as.numeric(bac_alpha_stat_sed$Observed)
+map_sed$EuksedRich <- as.numeric(euk_alpha_stat_sed$Observed)
+# Include Shannon
+map_sed$BacsedShan <- as.numeric(bac_alpha_stat_sed$Shannon)
+map_sed$EuksedShan <- as.numeric(euk_alpha_stat_sed$Shannon)
+
+#Change to map_sed or map_sed
+#sed_id = as.factor(map_sed$sed_id)
+Lake = as.factor(map_sed$Lake)
+#Do not use sed_id or Lake until Random Forest
+Potassium = as.numeric(map_sed$Potassium)
+Nitrate = as.numeric(map_sed$Nitrate)
+Calcium = as.numeric(map_sed$Calcium)
+Magnesium = as.numeric(map_sed$Magnesium)
+Manganese = as.numeric(map_sed$Manganese)
+Sodium = as.numeric(map_sed$Sodium)
+pH = as.numeric(map_sed$pH)
+#CEC=as.numeric(map_sed$CEC_Sum_of_Cations_me_100g)
+#Salt=as.numeric(map_sed$`1:1_S_Salts_mmho/cm`)
+Chloride = as.numeric(map_sed$Chloride)
+Boron = as.numeric(map_sed$Boron)
+Sulfate = as.numeric(map_sed$Sulfate)
+Copper = as.numeric(map_sed$Copper)
+Iron = as.numeric(map_sed$Iron)
+Organic_Matter = as.numeric(map_sed$Organic_Matter)
+Zinc = as.numeric(map_sed$Zinc)
+
+# ensure matrices are 0-1 scaled; change to map_sed_corplot_BASIN NAME
+scale01 <- function(x){x/max(x)}
+#BacsedDiversity <- scale01(map_sed$Euk_Shannon)
+#colnames(Euk_Shannon)[colnames(Euk_Shannon) == 'Shannon'] <- 'Euk_Shannon'
+
+BacsedRichness <- scale01(map_sed$BacsedRich)
+EuksedRichness <- scale01(map_sed$EuksedRich)
+
+BacsedShannon <- scale01(map_sed$BacsedShan)
+EuksedShannon <- scale01(map_sed$EuksedShan)
+
+# Variables co-correlation plot
+nonzero.numericvars = as.data.frame(cbind(pH, Potassium, Sodium, Sulfate, Chloride, Boron, Copper, Calcium, 
+                                          Magnesium, Manganese, Iron, Organic_Matter, Zinc, Nitrate,
+                                          BacsedRichness, EuksedRichness, BacsedShannon, EuksedShannon))
+#nonzero.numericvars has to be a data frame for Random Forest  
+# Eukaryotic_Diversity,Bacterial_Diversity)
+library(corrplot)
+vars_cor <- cor(nonzero.numericvars[,1:18], method="pearson")
+testRes = cor.mtest(vars_cor, conf.level = 0.95)
+corrplot(vars_cor, type = "upper", diag = F, tl.col = "black", p.mat = testRes$p, sig.level = 0.05)
+# Nitrate, Zinc, and Magnesium not significant with alpha diversity
+
+#pH associated with sodium potassium, salt, chloride, boron, sulfate, and copper.
+#Eukaryotic diversity slightly associated with pH, sodium, etc. as well.
+#sed_id negatively associated with ph, sodium, etc.
+
+#####Random Forest####
+# Data for randomForest analysis
+colnames(map_sed)
+
+#############################Random Forest
+library(rfUtilities)
+library(rfPermute)
+library(caTools)
+library(caret)
+library(randomForest)
+library(ranger)
+library(vip)
+library(Metrics)
+###The above is a classification model. For these the test and train sets are 100% necessary
+#For random forest regression you use the data without splitting. Verify model via error rates (oob error)
+
+summary(map_sed)
+colnames(map_sed)
+
+
+###What are the main factors driving bacterial sediment diversity
+######Model####
+# Random forest model
+
+# Calculate 80% of the number of rows
+#sample_size <- floor(0.8 * nrow(sub.fauna.dat.sed))
+map_sed$Lake <- as.factor(map_sed$Lake)
+#rf_mtry_test <- map_sed %>% dplyr::select(EuksedRich, Lake, pH, Potassium, Sodium, 
+#                                          Chloride, Sulfate, Boron, Copper, Calcium,
+#                                          Manganese, Magnesium, Iron, Organic_Matter)
+
+
+#rf_sed_df <- map_sed %>% dplyr::select(BacsedRich, EuksedRich, Lake, pH, Potassium, Sodium, Sulfate, Boron, Manganese)
+rf_sed_df <- map_sed %>% dplyr::select(BacsedRich, EuksedRich, Lake, pH, Potassium, Copper, Zinc, Organic_Matter, Calcium)
+rf_sed_df_mtry <- rf_sed_df %>% dplyr::select(EuksedRich, Lake, pH, Potassium, Copper, Zinc, Organic_Matter, Calcium)
+# Set up seed and model
+
+#rf_sed_df_mtry <- rf_sed_df %>% dplyr::select(EuksedRich, Lake, pH, Potassium, Sodium, Sulfate, Boron,Magnesium, Manganese)
+
+set.seed(123)
+best_mtry <- tuneRF(x = rf_sed_df_mtry,  # rf_sed_df_mtry
+                    y = map_sed$BacsedRich, 
+                    stepFactor = 1.5,   # Factor to increase/decrease mtry at each step
+                    improve = 0.01,     # Minimum improvement in OOB error to keep going
+                    ntreeTry = 500,     # Number of trees at tuning step
+                    trace = TRUE,       # Print the progress
+                    plot = TRUE,
+                    doBest = T)
+
+print(best_mtry) # mtry = 3 is the best for mse apparently
+
+# Models
+set.seed(2345)
+whole_community_model_bacteria_sediment_test = randomForest(BacsedShan ~ EuksedShan + Lake + pH + Potassium + Copper +
+                                                               Organic_Matter + Calcium,
+                                                            data = map_sed,
+                                                            mtry = 3,
+                                                            keep.forest = TRUE, 
+                                                            importance = TRUE, 
+                                                            ntree = 1500)
+whole_community_model_bacteria_sediment_test
+
+
+set.seed(2345)
+whole_community_model_bacteria_sediment_test_rfPermute = rfPermute(BacsedShan ~ EuksedShan + Lake + pH + Potassium + Copper +
+                                                               Organic_Matter + Calcium,
+                                                            data = map_sed,
+                                                            keep.forest = TRUE, 
+                                                            importance = TRUE, 
+                                                            ntree = 1500)
+whole_community_model_bacteria_sediment_test_rfPermute
+
+
+
+
+
+
+# mtry = 3
+set.seed(2345)
+whole_community_model_bacteria_sediment = randomForest(BacSedRich ~ EukSedRich + Lake + pH + Potassium+ 
+                                                         Copper + Zinc + Organic_Matter + Calcium,
+                                                       data = map_sed, 
+                                                       mtry = 3,
+                                                       keep.forest = TRUE, 
+                                                       importance = TRUE, 
+                                                       ntree = 1500)
+whole_community_model_bacteria_sediment
+# Call:
+#  randomForest(formula = BacsedRich ~ EuksedRich + Lake + pH +      Potassium + Copper + Zinc + Organic_Matter + Calcium, data = map_sed,      mtry = 3, keep.forest = TRUE, importance = TRUE, ntree = 1500) 
+# Type of random forest: regression
+# Number of trees: 1500
+# No. of variables tried at each split: 3
+# Mean of squared residuals: 8677600
+# % Var explained: 60.12
+library(rankimp)
+J <- importance_judges(whole_community_model_bacteria_sediment,
+                       methods = c("permutation", "mdi"),
+                       data = map_sed,
+                       target = "BacsedRich")
+J
+bac_sed_rf_imp_stability_cr <- consensus_rank(J)
+bac_sed_rf_imp_stability_cr$ranking
+bac_sed_rf_cr <- item_consensus(bac_sed_rf_imp_stability_cr)
+bac_sed_rf_cr
+
+# Rank confidence sets
+set.seed(123)
+bac_sed_rf_cb <- rank_confsets(bac_sed_rf_imp_stability_cr, n_boot = 500)
+bac_sed_rf_cb
+# Plot consensus ranking
+autoplot(bac_sed_rf_cb) + 
+  theme(axis.text.x = element_text(family = "Arial", size = 14),
+        axis.text.y = element_text(family = "Arial", size = 14),
+        title = element_text(family = "Arial", size = 14)) +
+  labs(title = "Variables of the Random Forest Model Examining Bacterial Richness")
+  
+bac_sed_rf_plot <- randomForest::varImpPlot(whole_community_model_bacteria_sediment,
+                                            sort = TRUE,
+                                            type = 1,
+                                            main = NULL,
+                                            pt.cex = 4,
+                                            family = "Arial")
+
+#find number of trees that produce lowest test MSE
+which.min(whole_community_model_bacteria_sediment$mse)
+# 56 for richness
+# 1492 for Shannon
+
+# find RMSE of best model
+sqrt(whole_community_model_bacteria_sediment$mse[which.min(whole_community_model_bacteria_sediment$mse)]) 
+# 2893.999 for richness
+# 0.4880132 for Shannon
+
+# oob_r2 <- (whole_community_model_bacteria_sediment$mse)$rsq[length((whole_community_model_bacteria_sediment$mse)$rsq)] # Final OOB R-squared
+# Plot the error vs the number of trees graph
+plot(whole_community_model_bacteria_sediment)
+
+# perform significance test for the random forest model
+set.seed(23451)
+#Bacterial_Diversity~Lake+pH+Potassium+Sodium+Sulfate+Chloride+Calcium
+#sed
+
+#save.image("bac_sed_randomForest.RData")
+#sedcolnames(sub.fauna.dat.sed)
+
+######Significance####
+rf.perm1.bacteria.sed <- rf.significance(whole_community_model_bacteria_sediment, 
+                                     sub.fauna.dat.sed[c("BacsedRichness", "EuksedRichness", "Lake", "pH",
+                                                         "Potassium", "Sodium", "Sulfate", "Chloride",
+                                                         "Boron", "Magnesium", "Manganese", "Nitrate",
+                                                         "Zinc")], 
+                                     p = 0.05,
+                                     nperm = 9999, 
+                                     ntree = 1500)
+rf.perm1.bacteria.sed
+#Number of permutations:  9999 
+#p-value:  0 
+#Model signifiant at p = 0 
+#Model R-square:  0.7303809      
+#Random R-square: -0.3895045     
+#Random R-square variance: 0.08591648     
+
+
+######rfPermute####
+# estimate significance of importance metrics, switch out for bacteria and eukaryotes
+# Using higher number of mtry results in lower variation explained, greater oob, and fewer sig variables
+# Either BacsedRichness/EuksedRichness or bacsedShannon/EuksedShannon
+set.seed(5678)
+bac_sed_fit1_rp <- rfPermute(BacsedRich ~ EuksedRich + Lake + pH + Potassium+ 
+                               Copper + Zinc + Organic_Matter + Calcium,
+                             ntree = 1500, 
+                             nrep = 9999, 
+                             mtry = 3,
+                             num.cores = 3,
+                         data = map_sed)
+bac_sed_fit1_rp$pval
+bac_sed_fit1_rp$rf
+
+## Richness
+# Type of random forest: regression
+# Number of trees: 1500
+# No. of variables tried at each split: 3
+# Mean of squared residuals: 9079907
+# % Var explained: 58.27
+
+## Shannon
+# Type of random forest: regression
+# Number of trees: 1500
+# No. of variables tried at each split: 4
+# Mean of squared residuals: 0.004132641
+# % Var explained: 60.51
+
+sqrt(bac_sed_fit1_rp$rf$mse[which.min(bac_sed_fit1_rp$rf$mse)]) 
+
+plotNull(bac_sed_fit1_rp)
+imp_scaled   <- rfPermute::importance(bac_sed_fit1_rp, scale = TRUE)    # may involve scaling SE
+imp_unscaled <- rfPermute::importance(bac_sed_fit1_rp, scale = FALSE)   # raw permutation
+
+
+str(whole_community_model_bacteria_sediment)
+str(bac_sed_fit1_rp)
+
+######Plot####
+plotImportance(bac_sed_fit1_rp, scale = TRUE) # rf permute plot
+# random forest plot
+bac_sed_rf_plot <- randomForest::varImpPlot(whole_community_model_bacteria_sediment,
+                                            sort = TRUE,
+                                            type = 1,
+                                            main = NULL,
+                                            pt.cex = 4,
+                                            family = "Arial")
+
+bac_sed_rf_plot
+# plot the scaled importance distributions and highlight significant predictors
+#RMSE is more usful than IncNodePurity for determining what is important for sedatode diversity, in this case.
+par(family = "serif")
+
+plotImportance(bac_fit1_rp, scale = TRUE) +
+  theme_classic()
+save.image("bac_sed_randomForest.RData")
