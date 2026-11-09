@@ -1,0 +1,1833 @@
+library(tidyverse)
+library(phyloseq)
+library(microViz)
+library(zCompositions)
+library(compositions)
+library(vegan)
+
+###Bacteria Mapping and ASV Tables####
+mapping <- read.csv("salci_all_bac_metadata.csv", 
+                   quote = "", 
+                   sep = ",", 
+                   header = T, 
+                   row.names = 1, 
+                   check.names = F, 
+                   blank.lines.skip = FALSE)
+map <- mapping[order(rownames(mapping)),]
+map$id <- rownames(map)
+map$Rep <- as.factor(map$Rep)
+#ASV tables from all lakes
+#YOU HAVE TO MAKE SURE THERE ARE NO ROW DUPLICATES
+bacasv_taxa <- read.csv("bac_asv_all_sediment_corrected_to_0.3g.csv",
+                        quote = "", 
+                        row.names = 1, 
+                        sep = ",", 
+                        header = T, 
+                        check.names = F, 
+                        blank.lines.skip = FALSE)
+
+library(glmmTMB)
+library(car)
+library(emmeans)
+library(DHARMa)
+library(multcomp)
+library(ggpubr)
+bacasv_filtered <- subset(bacasv_taxa, select=colnames(bacasv_taxa) %in% rownames(map))
+bac <- bacasv_filtered[,order(colnames(bacasv_filtered))]
+rownames(map)==colnames(bac)
+
+#Bacteria phyloseq object setup
+bac_asv <- otu_table(as.matrix(bac), taxa_are_rows = T)
+bac_tax <- as.matrix(bacasv_taxa[174:180]) %>% tax_table()
+bac_tree <- ape::read.tree("bac_16s_tree_fasttree.nwk")
+map$shared <- as.factor(map$shared)
+
+bacasv_all <- phyloseq(bac_asv, sample_data(map), bac_tax, bac_tree) # All phyloseq object
+str(bacasv_all)
+# Sediment, keep Border and Goose
+bacasv_sed <- bacasv_all %>% ps_filter(Type == "Sediment")
+bacasv_nem_id <- bacasv_all %>% ps_filter(Type == "Nematode" & nem_id != "none" & nem_id != "Semitobrilus sp. group 2")
+# Remove semitobrilus:island entirely
+bacasv_nem_id_fixed <- bacasv_nem_id %>% ps_filter(shared != "Semitobrilus:Island")
+bacasv_nem_id@sam_data$Lake <- as.factor(bacasv_nem_id@sam_data$Lake)
+
+# distance matrix
+# Remove semitobrilus:island
+bacasv_nem_id_no_semit_island <- bacasv_nem_id %>% ps_filter(shared != "Semitobrilus:Island") 
+# get bray-curtis based on shared or rep
+bac.dist.mat.nem <- distance(bacasv_nem_id_no_semit_island, method = "bray")   # returns a Dist object, either bacasv_nem_id_fixed or bacasv_nem_id
+
+######Betadisper####
+# Nematode
+# compute dispersion
+bac_bd_nem <- betadisper(bac.dist.mat.nem, group = bacasv_nem_id_no_semit_island@sam_data$shared) # Lake or shared or rep
+# summary
+print(bac_bd_nem)
+
+# Test for homogeneity
+anova(bac_bd_nem)          # F-test for equality of multivariate dispersion
+set.seed(123)
+bac_nem_pp <- permutest(bac_bd_nem, pairwise = T)      # permutation test aka PERMDISP (default 999)
+bac_nem_pp
+# Adjust o-values for pairwise comparisons
+p.adjust(bac_nem_pp$pairwise$permuted, method = "fdr") # Only dif betwene reps 1 and 2 as well as 1 and 4 are sig
+
+adonis2(dist(bac_bd_nem$distances) ~ bac_bd_nem$group)
+# Boxplot
+boxplot(bac_bd_nem, main = "Multivariate Dispersion of Tobrilid Number per Rep")
+
+# Change to data frame
+bac_bd_nem_df <- data.frame(NemLake = bac_bd_nem$group, Distance = bac_bd_nem$distances) # NemLake or Rep
+
+# ggplot boxplot
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+bac_nem_betadisper_boxplot <- ggplot(bac_bd_nem_df) +
+  geom_boxplot(aes(x = NemLake, y = Distance)) + # NemLake or Rep
+  theme_bw() +
+  theme(legend.position = "bottom",
+        legend.text = element_text(family = "Arial", size = 15),
+        legend.title = element_text(family = "Arial", size = 15),
+        panel.background = element_blank(),
+        panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(),
+        axis.text.x = element_text(family = "Arial", size = 15),
+        axis.title.x = element_blank(),
+        axis.text.y = element_text(family = "Arial", size = 15),
+        axis.title.y = element_text(family = "Arial", size = 15)) #+
+  #labs(x = "Rep") # NemLake or Rep
+bac_nem_betadisper_boxplot
+
+# Save plot
+path <- "C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/Betadisper/"
+ggsave("bac_nem_betadisper_NemLake_final.png", 
+       plot = bac_nem_betadisper_boxplot, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7000,
+       height = 4000,
+       units = "px")
+
+
+# Pairwise
+TukeyHSD(bd)
+
+# Sediment
+# distance matrix
+bac.sed.dist.mat <- distance(bacasv_sed, method = "bray")   # returns a Dist object
+# compute dispersion
+bacasv_sed@sam_data$Lake <- as.factor(bacasv_sed@sam_data$Lake)
+bac_bd_sed <- betadisper(bac.sed.dist.mat, group = bacasv_sed@sam_data$Lake) # Lake or rep
+# summary
+print(bac_bd_sed)
+
+# Test for homogeneity 
+anova(bac_bd_sed)          # F-test for equality of multivariate dispersion
+set.seed(123)
+bac_sed_pp <- permutest(bac_bd_sed, pairwise = T)      # permutation test aka PERMDISP (default 999)
+bac_sed_pp
+# Adjust o-values for pairwise comparisons
+p.adjust(bac_sed_pp$pairwise$permuted, method = "fdr") # Only dif betwene reps 1 and 2 as well as 1 and 4 are sig
+# Boxplot
+boxplot(bac_bd_sed, main = "Multivariate Dispersion of Lake Sediment")
+
+# Change to data frame
+bac_bd_sed_df <- data.frame(Lake = bac_bd_sed$group, Distance = bac_bd_sed$distances)  # Lake or rep
+
+# Save plot
+# ggplot boxplot
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+bac_sed_betadisper_boxplot <- ggplot(bac_bd_sed_df) +
+  geom_boxplot(aes(x = Lake, y = Distance)) +
+  theme_bw() +
+  scale_x_discrete(name = NULL, 
+                   limits = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border"),
+                   labels = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border")) +
+  theme(legend.position = "none",
+        legend.text = element_text(family = "Arial", size = 15),
+        legend.title = element_text(family = "Arial", size = 15),
+        panel.background = element_blank(),
+        panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(),
+        axis.text.x = element_text(family = "Arial", size = 15),
+        axis.title.x = element_blank(),
+        axis.text.y = element_text(family = "Arial", size = 15),
+        axis.title.y = element_text(family = "Arial", size = 15))# +
+ # labs(x = "Multivariate Dispersion of Sediments by Lake Identity") # NemLake or Rep
+bac_sed_betadisper_boxplot
+
+# Save plot
+path <- "C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/Betadisper/"
+ggsave("bac_sed_betadisper_lake.png", 
+       plot = bac_sed_betadisper_boxplot, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7000,
+       height = 4000,
+       units = "px")
+
+# Pairwise
+TukeyHSD(bd)
+
+
+
+
+
+###Eukaryotes Map####
+# Remember to replace file name with whatever is in your directory
+mapping_euk <- read.csv("C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/18s_emp_nematode_and_ps_analysis/combo_all/data_analysis/salci_all_euk_metadata.csv",quote="", sep=",", 
+                        header=T, row.names=1, check.names=F, blank.lines.skip = FALSE)
+map_euk <- mapping_euk[order(rownames(mapping_euk)),] # ordered
+map_euk$id <- rownames(map_euk) # add id column
+map_fixed <- map_euk %>% dplyr::filter(id != "I-R3-7" & id != "I-R3-9" & id != "I-R4-16") # Remove bad samples
+# ASV tables from all lakes
+# Set to euk_asv_seq_all_sediment_corrected_to_0.3g.csv for nems only
+# Set to euk_asv_seq_all_sediment_corrected_to_0.3g_and_nemsforSed.csv for sed only
+eukotu_taxa <- read.csv("C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/18s_emp_nematode_and_ps_analysis/combo_all/data_analysis/euk_asv_seq_all_sediment_corrected_to_0.3g.csv", quote="", sep=",", 
+                        header=T, row.names=1, check.names=F, blank.lines.skip = FALSE)
+eukotu_taxa$ASV <- rownames(eukotu_taxa) # Column for ASVs
+eukotu_taxa_fixed <- eukotu_taxa %>% dplyr::select(-c("I-R3-7", "I-R3-9", "I-R4-16")) # Remove bad samples
+# Eukaryotic mapping info
+eukotu_filtered <- subset(eukotu_taxa, select=colnames(eukotu_taxa) %in% rownames(map_euk))
+euk <- eukotu_filtered[,order(colnames(eukotu_filtered))]
+euk_fixed <- euk %>% dplyr::select(-c("I-R3-7", "I-R3-9", "I-R4-16")) # Remove bad samples
+rownames(map_fixed)==colnames(euk_fixed) # Check if map and asv table match
+
+# Eukaryotic phyloseq object setup
+euk_otu <- otu_table(euk_fixed, taxa_are_rows = T)
+#euk_tax <- as.matrix(eukotu_taxa_fixed[173:181]) %>% tax_table()
+euk_tax <- as.matrix(eukotu_taxa_fixed[170:179]) %>% tax_table()
+eukotu_all <- phyloseq(euk_otu, sample_data(map_euk), euk_tax) # Eukaryotic phyloseq object
+
+# alpha stats
+# Bacteria
+bac_alpha <- estimate_richness(bacasv_all, measures=c("Observed", "Shannon")) # Bac alpha diversity
+order_alpha_bac <- bac_alpha[order(rownames(bac_alpha)),]
+bac_alpha_stat <- cbind(order_alpha_bac, map) # merge alpha data frame with mapping
+bac_alpha_stat$facet = factor(bac_alpha_stat$Type, levels = c("Sediment", "Nematode"))
+
+# Nem bac alpha stat
+bac_alpha_stat_nem <- bac_alpha_stat %>% dplyr::filter(Type == "Nematode")
+
+# Eukaryotes
+euk_alpha <- estimate_richness(eukotu_all, measures=c("Observed","Shannon"))
+### construct data frame for statistic test among Treatment
+order_alpha_euk <- euk_alpha[order(rownames(euk_alpha)),]
+euk_alpha_stat <- cbind(order_alpha_euk, map_fixed)
+euk_alpha_stat$facet = factor(euk_alpha_stat$Type, levels = c("Sediment", "Nematode"))
+
+euk_alpha_stat_nem <- dplyr::filter(euk_alpha_stat, Type == "Nematode") # euk alpha nematode data frame
+
+euk_alpha_stat_sed <- dplyr::filter(euk_alpha_stat, Type == "Sediment") # euk alpha sediment data frame
+euk_alpha_stat_sed <- euk_alpha_stat_sed[order(euk_alpha_stat_sed$Type, decreasing = TRUE),]
+
+euk_alpha_stat_nem_nem_id_only <- euk_alpha_stat_nem %>% dplyr::filter(nem_id != "none" 
+                                                                       & nem_id != "Semitobrilus sp. group 2")
+euk_alpha_stat_nem_nem_id_only$nem_id <- factor(euk_alpha_stat_nem_nem_id_only$nem_id, 
+                                                levels = c("Tobrilus sp. group 1", 
+                                                           "Semitobrilus sp. group 1", 
+                                                           "Neotobrilus sp. group 1"))
+
+
+####Add diversity to map_sed or map_nem and then run this. 
+#Add diversity and Seperate habitat types
+#pH, potassium, magnesium, zinc, nitrate, organic matter, calcium, Sediment Richness
+#Consider removing them
+map_nem <- map %>% dplyr::filter(Type == "Nematode")
+#map_sed <- map %>% dplyr::slice(-c(1:12, 56:59, 94:97))
+#map_nem$BacNemShannon <- as.numeric(bac_alpha_stat_nem$Shannon)
+map_nem$BacNemRichness <- bac_alpha_stat_nem$Observed[match(map_nem$Rep, bac_alpha_stat_nem$Rep)]
+
+#map_nem$EukNemShannon <- as.numeric(euk_alpha_stat_nem$Shannon)
+map_nem$EukNemRichness <- euk_alpha_stat_nem$Observed[match(map_nem$Rep, euk_alpha_stat_nem$Rep)]
+
+#Consider removing them
+bac_alpha_stat_sed <- bac_alpha_stat %>% dplyr::filter(Type == "Sediment")
+#bac_alpha_stat_sed <- bac_alpha_stat_sed %>% dplyr::filter(Lake != "Border" & Lake != "Goose")
+
+#euk_alpha_stat_sed <- dplyr::filter(euk_alpha_stat, Type == "Sediment")
+
+map_sed <- map %>% dplyr::filter(Type == "Sediment")
+#map_sed <- map_sed %>% dplyr::filter(Lake != "Border" & Lake != "Goose")
+# Add sediment info from bacteria and eukaryotes
+map_sed$BacSedRich <- as.numeric(bac_alpha_stat_sed$Observed)
+map_sed$BacSedShan <- as.numeric(bac_alpha_stat_sed$Shannon)
+map_sed$EukSedRich <- as.numeric(euk_alpha_stat_sed$Observed)
+map_sed$EukSedShan <- as.numeric(euk_alpha_stat_sed$Shannon)
+
+# Add sediment info to nem data frame
+map_nem$BacSedRichness <- map_sed$BacSedRich[match(map_nem$Rep, map_sed$Rep)] # COmbine sed rich with nem data frame
+map_nem$BacSedShannon <- map_sed$BacSedShan[match(map_nem$Rep, map_sed$Rep)]
+
+map_nem$EukSedRichness <- map_sed$BacSedRich[match(map_nem$Rep, map_sed$Rep)] # COmbine sed rich with nem data frame
+map_nem$EukSedShannon <- map_sed$BacSedShan[match(map_nem$Rep, map_sed$Rep)]
+
+
+###CorPlot####
+#####Nem####
+#Change to map_sed or map_sed
+nem_id = as.factor(map_nem$nem_id)
+Lake = as.factor(map_nem$Lake)
+#Do not use nem_id or Lake until dbRDA
+Potassium = as.numeric(map_nem$Potassium)
+Nitrate=as.numeric(map_nem$Nitrate)
+Calcium=as.numeric(map_nem$Calcium)
+Magnesium=as.numeric(map_nem$Magnesium)
+Manganese=as.numeric(map_nem$Manganese)
+Sodium=as.numeric(map_nem$Sodium)
+pH=as.numeric(map_nem$pH)
+#CEC=as.numeric(map_nem$CEC_Sum_of_Cations_me_100g)
+#Salt=as.numeric(map_nem$`1:1_S_Salts_mmho/cm`)
+Chloride=as.numeric(map_nem$Chloride)
+Boron=as.numeric(map_nem$Boron)
+Sulfate=as.numeric(map_nem$Sulfate)
+Copper=as.numeric(map_nem$Copper)
+Iron=as.numeric(map_nem$Iron)
+Organic_Matter = as.numeric(map_nem$Organic_Matter)
+Zinc = as.numeric(map_nem$Zinc)
+
+# ensure matrices are 0-1 scaled; change to map_sed_corplot_BASIN NAME
+scale01 <- function(x){x/max(x)}
+#Eukaryotic_Diversity <- scale01(map_sed$Euk_Shannon)
+#colnames(Euk_Shannon)[colnames(Euk_Shannon) == 'Shannon'] <- 'Euk_Shannon'
+BacNemRichness <- scale01(map_nem$BacNemRichness)
+#BacNemShannon <- scale01(map_nem$BacNemRichness)
+#map_nem$BacSedRichness <- map_sed$BacSedRich[match(map_nem$Rep, map_sed$Rep)] # COmbine sed rich with nem data frame
+#map_nem$BacSedShannon <- map_sed$BacSedShan[match(map_nem$Rep, map_sed$Rep)]
+
+BacSedRichness <- scale01(map_nem$BacSedRichness)
+#BacSedShannon <- scale01(map_nem$BacSedShannon)
+# Add eukaryotic sediment and nematode richness and shannon
+EukNemRichness <- scale01(map_nem$EukNemRichness)
+#EukNemShannon <- scale01(map_nem$EukNemShannon)
+
+# Variables co-correlation plot
+# nem_id, Lake, pH, Potassium, Magnesium, Organic_Matter, BacNemRichness, BacSedRichness
+# No sodium, 
+nonzero.numericvars = as.data.frame(cbind(pH, Potassium, Sodium, Sulfate, Copper, 
+                                          Boron, Chloride, Organic_Matter, Nitrate, Calcium, Manganese, 
+                                          Magnesium, Iron, Zinc, BacNemRichness, BacSedRichness))
+
+# Corrplot final
+library(corrplot)
+vars_cor <- cor(nonzero.numericvars[,1:16], method = "pearson")
+testRes = cor.mtest(vars_cor, conf.level = 0.95)
+# Corrplot of Bac Nem
+corrplot(vars_cor, type = "upper", diag = F, tl.col = "black", p.mat = testRes$p, sig.level = 0.05)
+# pH positive with potassium, sodium, sulfate, copper, boron, and chloride
+# Keep only pH and potassium and sulfate
+
+# Organic matter positive with calcium, manganese, magnesium, iron, and zinc
+# Keep only organic matter and 
+
+
+#####Sed####
+# Re-initialize sediment mapping and alpha diversity
+# keep Border and 
+bac_alpha_stat_sed <- dplyr::filter(bac_alpha_stat, Type == "Sediment")
+map_sed <- map %>% dplyr::filter(Type == "Sediment")
+# Keep Border and Goose and add shannon to map_sed
+map_sed$BacSedRichness <- as.numeric(bac_alpha_stat_sed$Observed)
+map_sed$EukSedRichness <- as.numeric(euk_alpha_stat_sed$Observed)
+
+#Change to map_sed or map_sed
+#nem_id = as.factor(map_sed$nem_id)
+Lake = as.factor(map_sed$Lake)
+#Do not use nem_id or Lake until Random Forest
+Potassium = as.numeric(map_sed$Potassium)
+Nitrate=as.numeric(map_sed$Nitrate)
+Calcium=as.numeric(map_sed$Calcium)
+Magnesium=as.numeric(map_sed$Magnesium)
+Manganese=as.numeric(map_sed$Manganese)
+Sodium=as.numeric(map_sed$Sodium)
+pH=as.numeric(map_sed$pH)
+#CEC=as.numeric(map_sed$CEC_Sum_of_Cations_me_100g)
+#Salt=as.numeric(map_sed$`1:1_S_Salts_mmho/cm`)
+Chloride=as.numeric(map_sed$Chloride)
+Boron=as.numeric(map_sed$Boron)
+Sulfate=as.numeric(map_sed$Sulfate)
+Copper=as.numeric(map_sed$Copper)
+Iron=as.numeric(map_sed$Iron)
+Organic_Matter = as.numeric(map_sed$Organic_Matter)
+Zinc = as.numeric(map_sed$Zinc)
+
+# ensure matrices are 0-1 scaled; change to map_sed_corplot_BASIN NAME
+scale01 <- function(x){x/max(x)}
+#BacNemDiversity <- scale01(map_nem$Euk_Shannon)
+#colnames(Euk_Shannon)[colnames(Euk_Shannon) == 'Shannon'] <- 'Euk_Shannon'
+
+BacSedRichness <- scale01(map_sed$BacSedRichness)
+EukSedRichness <- scale01(map_sed$EukSedRichness)
+
+#BacSedShannon <- scale01(map_sed$BacSedShan)
+#EukSedShannon <- scale01(map_sed$EukSedShan)
+#Variables co-correlation plot
+#Zinc, nem_id, potassium, chloride, nitrate, magnesium, and lake all unsig according to random forest
+nonzero.numericvars = as.data.frame(cbind(pH, Potassium, Sodium, Sulfate, Copper,Boron, Chloride, Organic_Matter, 
+                                          Nitrate, Calcium, Manganese, Magnesium, Iron, Zinc, BacSedRichness, 
+                                          EukSedRichness))
+#nonzero.numericvars has to be a data frame for Random Forest  
+# Eukaryotic_Diversity,Bacterial_Diversity)
+library(corrplot)
+vars_cor <- cor(nonzero.numericvars[,1:16], method="pearson")
+testRes = cor.mtest(vars_cor, conf.level = 0.95)
+corrplot(vars_cor, type = "upper", diag = F, tl.col = "black", p.mat = testRes$p, sig.level = 0.05)
+
+###dbRDA####
+#####All####
+# Make sure Semitobrilus2 amd Semitobrilus:Island
+bacasv_all2 <- bacasv_all %>%
+  ps_filter(shared != "Semitobrilus2:Island" & shared != "Semitobrilus:Island")
+# Metadata data frame
+map_all <- data.frame(sample_data(bacasv_all2))
+bac_all_dist <- phyloseq::distance(bacasv_all2, method = "bray")  # Bray-Curtis Distance
+bac.dbRDA.all.bray <- dbrda(data = map_all, bac_all_dist~Type+Lake) # dbRDA object
+# Summary
+bac.dbRDA.all.bray.summary <- summary(bac.dbRDA.all.bray)
+bac.dbRDA.all.bray.summary
+bac.dbRDA.all.bray.summary$concont
+
+######ANOVA####
+anova(bac.dbRDA.all.bray) # Model significance
+set.seed(123)
+anova(bac.dbRDA.all.bray, by = "axis", perm.max = 999) # test axes for significance
+# By term
+set.seed(123)
+anova.cca(bac.dbRDA.all.bray, by = "term", permutations = 999)
+# By independent term
+set.seed(123)
+anova.cca(bac.dbRDA.all.bray, by = "margin", permutations = 999)
+
+bac.dbRDA.sed.bray.summary <- summary(bac.dbRDA.sed.bray)
+bac.dbRDA.sed.bray.summary$concont
+
+
+######Pairwise####
+library(pairwiseAdonis)
+bac_all_perm <- adonis2(bac_all_dist ~ Type+Lake, data = map_all,  permutations = 999)
+bac_all_perm
+#Whole community Pairwise Adonis:
+bac_all_pairwise = pairwise.adonis2(bac_all_dist ~ Type+Lake, data = map_all, nperm = 999)
+bac_all_pairwise
+
+######Plot-----
+# Extract site scores and biplot scores
+site_scores_all <- scores(bac.dbRDA.all.bray, display = "sites", scaling = 2)
+bp_scores_all <- scores(bac.dbRDA.all.bray, display = "bp", scaling = 2)
+
+# Combine site scores with metadata
+site_df_all <- as.data.frame(site_scores_all)
+site_df_all$Lake <- map_all$Lake
+site_df_all$Type <- map_all$Type
+# Re factor lake and nematode
+site_df_all$Lake <- factor(site_df_all$Lake, levels=c("Mallard's Arm", "Island", "Kokjohn"))
+
+# Biplot arrows
+bp_df_all <- as.data.frame(bp_scores_all)
+bp_df_all$Variable <- rownames(bp_df_all)
+
+# Rename "shared" results
+bp_df_all$Variable <- as.character(bp_df_all$Variable)
+bp_df_all$Variable[bp_df_all$Variable == 'LakeKokjohn'] <- "Kokjohn"
+bp_df_all$Variable[bp_df_all$Variable == "LakeMallard's Arm"] <- "Mallard's Arm"
+
+# Centroids
+centroids <- site_df_all %>%
+  group_by(Lake) %>%
+  summarise(dbRDA1 = mean(dbRDA1), 
+            dbRDA2 = mean(dbRDA2))
+
+# Hulls and polygons
+# Compute convex hull (smallest polygon enclosing the points) per Lake
+site_df_all <- site_df_all %>%
+  dplyr::mutate(group = interaction(Type, Lake, sep = ":"))
+# Compute convex hull per combined group
+# - chull() returns row indices in hull order
+# - Skip groups with < 3 points (can’t form a polygon)
+counts <- site_df_all %>% count(group)
+valid_groups <- counts$group[counts$n >= 3]
+
+hulls <- site_df_all %>%
+  filter(group %in% valid_groups) %>%
+  group_by(group) %>%
+  slice(chull(dbRDA1, dbRDA2)) %>%
+  ungroup()
+
+library(ggrepel)
+library(extrafont)
+font_import() # Import all fonts into R. This will take a sec.
+# Load fonts
+loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+# Plot
+bac_all_dbrda_plot <- ggplot(site_df_all, aes(x = dbRDA1, y = dbRDA2, color = Lake, shape = Type)) +
+  # Points: color by nematode, shape by lake
+  geom_point(aes(x = dbRDA1, 
+                 y = dbRDA2, 
+                 color = Lake,
+                 shape = Type), 
+             size = 4) +
+  #geom_polygon(data = site_df_all, aes(x = dbRDA1, y = dbRDA2, color = Lake)) +
+  
+  # Arrows: no shape or color from site_df_all
+  #geom_segment(data = bp_df_all,
+  #             aes(x = 0, y = 0, xend = dbRDA1 * 4, yend = dbRDA2 * 4),
+  #             arrow = arrow(length = unit(0.2, "cm")),
+  #             size = 1,
+  #             inherit.aes = FALSE, # Prevents inheriting global aesthetics
+  #             color = bp_df_all$arrow_color) +
+  # Centroids points
+  #geom_point(data = centroids, 
+  #           aes(x = dbRDA1, y = dbRDA2), 
+  #           shape = 8, 
+  #           size = 6, 
+  #           color = "black", 
+  #           stroke = 1.5) +
+  # Centroids text
+  #geom_text(data = centroids, 
+  #          aes(x = dbRDA1, y = dbRDA2, 
+  #              label = Lake), 
+  #          color = "black", 
+  #          fontface = "bold", 
+  #          vjust = 0.5, 
+  #          hjust = 0.5) +
+  
+  # Arrow labels
+  #geom_text_repel(data = bp_df_all,
+  #                aes(x = dbRDA1 * 3, y = dbRDA2 * 3, 
+  #                    label = Variable),
+  #                inherit.aes = FALSE,
+  #                color = "black", 
+  #                vjust = -0.5,
+  #                max.overlaps = 15) +
+  # Set up colors for Lake label
+  scale_fill_manual(limits = c("Mallard's Arm", "Island", "Kokjohn"),
+                    labels = c("Mallard's Arm", "Island", "Kokjohn"),
+                    values = c("#619CFF", "#006e21", "#F8766D")) + 
+  scale_color_manual(limits = c("Mallard's Arm", "Island", "Kokjohn"),
+                     labels = c("Mallard's Arm", "Island", "Kokjohn"),
+                     values = c("#619CFF", "#00BA38", "#F8766D")) +
+  # filled polygons per Type × Lake
+  geom_polygon(data = hulls, 
+               aes(group = group, 
+                   fill = Lake), 
+               alpha = 0.20, 
+               color = NA) +
+  # outlined hull paths with linetype by Type
+  # geom_path(data = hulls,aes(group = group, color = Lake, linetype = Type), linewidth = 0.8) 
+  #scale_shape_manual(values = c(4, 15, 17)) +
+  theme_bw() + 
+  labs(color = "Lake") + 
+  theme(#legend.position = "none",
+        panel.background = element_blank(),
+        panel.grid.major = element_blank(), panel.grid.minor = element_blank(),
+        axis.text.x = element_text(family = "Arial", size = 15),
+        axis.title.x = element_text(family = "Arial", size = 15),
+        axis.text.y = element_text(family = "Arial", size = 15),
+        axis.title.y = element_text(family = "Arial", size = 15),
+        legend.text = element_text(family = "Arial", size = 15),
+        legend.title = element_text(family = "Arial", size = 15)) #+
+  #stat_ellipse(level = 0.95, 
+  #             data = site_df_all, 
+  #             aes(x = dbRDA1, 
+  #                 y = dbRDA2, 
+  #                 color = Lake, 
+  #                 shape = Type))
+bac_all_dbrda_plot
+
+path <- "C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/dbRDA/"
+ggsave("bac_all_dbrda_lake_identity.png", 
+       plot = bac_all_dbrda_plot, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7000,
+       height = 4000,
+       units = "px")
+
+
+#####Nem####
+# Re-initialize nematode mapping
+map_nem2 <- map_nem %>%
+  dplyr::select(-c("shared", "id", "nem_id", "Type", 
+                   "Rep", "WDRF Buffer pH", "Lake"))
+# check bray-Curtis
+Bcdistmat <- vegdist(map_nem2, method= "bray")
+
+map_nem2$shared <- as.factor(map_nem2$shared)
+map_nem2 <- map_nem2 %>%
+  dplyr::filter(shared != "none" & shared != "Semitobrilus2:Island")
+map_nem2 <- map_nem2 %>%
+  dplyr::select(shared, pH, Potassium, Sodium, Sulfate, Copper, Boron, Chloride,
+                Organic_Matter, Nitrate, Calcium, Manganese, Magnesium, Iron, Zinc)
+## ggpairs
+map_nem_kokjohn <- map_nem2 %>%
+  dplyr::filter(shared == "Neotobrilus:Kokjohn")
+ggpairs(map_nem_kokjohn,
+        upper = list(continuous = GGally::wrap("cor", method = "spearman", size = 3)),  # <-- adjust size here
+        lower = list(continuous = GGally::wrap("cor", alpha = 0.6, size = 0)),
+        diag = list(continuous = GGally::wrap("blankDiag"))) +
+  scale_fill_manual(name = NULL, values = c("#F8766D", "#619CFF", "#00BA38", "#006e21", "#61EBFF"))
+# By species separately
+
+# Per-species correlation matrices
+nem_cors_by_species <- map_nem2 %>%
+  group_by(shared) %>%
+  group_map(~ cor(.x[,1:14], use = "pairwise.complete.obs", method = "spearman"))
+
+# Turn each into a heatmap plot
+nem_cor_plots <- lapply(seq_along(nem_cors_by_species), function(i) {
+  mat <- nem_cors_by_species[[i]]
+  sp  <- levels(map_nem2$shared)[i]
+  ggcorr(data = as.data.frame(mat), method = c("complete.obs", "spearman"),
+         label = TRUE, label_round = 2, label_size = 3, layout.exp = 1) +
+    ggtitle(paste("Correlations — species", sp))
+})
+# show the first one
+nem_cor_plots[[1]] # Neotobrilus:Kokjohn
+nem_cor_plots[[2]]
+nem_cor_plots[[3]] # Semitobrilus:Island
+nem_cor_plots[[4]] # Semitobrilus:Mallard
+nem_cor_plots[[5]]
+nem_cor_plots[[6]]
+
+
+map_nem3 <- map_nem %>%
+  dplyr::select(-c("id", "nem_id", "Type", 
+                   "Rep", "WDRF Buffer pH", "Lake",
+                   "shared"))
+bac_lake_only_nem <- prcomp(map_nem3, center = TRUE, scale. = TRUE)
+bac_lake_only_nem
+biplot(bac_lake_only_nem)
+map_nem$chemPCA <- bac_lake_only_nem$x[,1]
+bacasv_nem_id@sam_data$chemPCA <- bac_lake_only_nem$x[,1]
+
+
+
+# Consider log-transforming chemistry before PCA
+# nem Sediment PCA chemistry
+bac_asv_nem_id_chem_bray <- distance(bacasv_nem_id, method = "bray")
+bac_asv_nem_id_ord_chem <- ordinate(physeq = bacasv_nem_id, 
+                               method = "MDS",
+                               distance = bac_asv_nem_id_chem_bray)
+# Plot ordination
+bac_asv_nem_id_ord_plot <- plot_ordination(bac_asv_nem_id_chem_bray, 
+                                           bac_asv_nem_id_ord_chem, 
+                                           type = "samples", 
+                                           color = "Lake") +
+  geom_point() +
+  theme_bw()
+
+bac_alpha_stat_nem <- dplyr::filter(bac_alpha_stat, Type == "Nematode")
+map_nem <- map %>% dplyr::filter(Type == "Nematode" & nem_id != "none" & 
+                                   nem_id != "Semitobrilus sp. group 2") 
+# Dataframe match for both map and asv table
+bac_bet_nem <- bac[,(names(bac) %in% rownames(map_nem))]
+
+######Setup in case of Aitchison####
+# How many zeroes
+sum(bac_bet_nem == 0) #4468968 
+count = 0
+bac.nem.id.just.esvs.1 <- 
+  data.frame(bac_bet_nem[which(apply(bac_bet_nem, 1, function(x){mean(x)}) > count),], check.names=F)
+
+# replace zeros
+bac.nem.id.just.esvs.czm <- cmultRepl(t(bac.nem.id.just.esvs.1), label=0, method="CZM", z.warning=1)
+# No. adjusted imputations: 49239  
+# Vegdist and PCOA function in Ape package
+bac.nem.id.just.esvs.pseudo.clr <- clr(bac.nem.id.just.esvs.czm)
+bac.nem.id.pseudo.dist <- 
+  vegdist(bac.nem.id.just.esvs.pseudo.clr, method = "euclidean", binary = FALSE, diag = FALSE, 
+          upper = TRUE)
+
+
+######Setup####
+# Alpha diversity w/o anything superfluous
+bac_alpha_stat_nem <- bac_alpha_stat_nem %>% dplyr::filter(nem_id != "none" & 
+                                                             nem_id != "Semitobrilus sp. group 2" &
+                                                             shared != "Semitobrilus:Island")
+
+map_all <- map %>% dplyr::slice(-c(1:8)) # Re-input of mapping w/o border or goose
+map_bet_nem <- map_all %>% 
+  dplyr::filter(nem_id != "none" & 
+                  nem_id != "Semitobrilus sp. group 2" &
+                  shared != "Semitobrilus:Island") # New nem map
+map_sed <- bac_alpha_stat_sed
+# Add alpha diversity of nem to nem map
+map_bet_nem$BacNemShan <- bac_alpha_stat_nem$Shannon 
+map_bet_nem$BacNemRich <- bac_alpha_stat_nem$Observed
+# Add sediment bacterial richness to nem map
+map_bet_nem$BacSedRich <- map_sed$Observed[match(map_bet_nem$Rep, map_sed$Rep)]
+map_bet_nem$EukSedRich <- euk_alpha_stat_sed$Observed[match(map_bet_nem$Rep, euk_alpha_stat_sed$Rep)]
+
+# Re-initialize bac nem_id phyloseq object
+bacasv_nem_id <- bacasv_all %>% ps_filter(Type == "Nematode" & 
+                                            nem_id != "none" & 
+                                            nem_id != "Semitobrilus sp. group 2" &
+                                            shared != "Semitobrilus:Island")
+# 125 nematodes without semitobrilus
+# Get new sample data with standardized richness
+map_nem_dbRDA <- data.frame(sample_data(bacasv_nem_id)) # Make sure metadata is a data frame
+# Add alpha diversity of nem to nem map
+map_nem_dbRDA$BacNemShan <- bac_alpha_stat_nem$Shannon 
+map_nem_dbRDA$BacNemRich <- bac_alpha_stat_nem$Observed
+# Add sediment bacterial richness to nem map
+map_nem_dbRDA$BacSedRich <- map_sed$Observed[match(map_bet_nem$Rep, map_sed$Rep)]
+map_nem_dbRDA$EukSedRich <- euk_alpha_stat_sed$Observed[match(map_bet_nem$Rep, euk_alpha_stat_sed$Rep)]
+
+
+# Only include certain factors in case of forward or backward selection or both
+# Include only certain factors based on correlation matrix from corrplot
+#bacasv_nem_id_factors <- bacasv_nem_id %>% ps_select(nem_id, pH, Potassium, Sodium, Sulfate, Copper,Boron, 
+#                                                     Chloride, Organic_Matter, Nitrate, Calcium, Manganese, 
+#                                                     Magnesium, Iron, Zinc)
+
+
+######Model####
+# Examine mapping again to make sure 'shared' is a factor
+str(map_nem_dbRDA)
+map_nem_dbRDA$shared <- as.factor(map_nem_dbRDA$shared)
+# Bray-Curtis object
+bac_nem_dist <- phyloseq::distance(bacasv_nem_id, method = "bray")
+
+# NemLake
+bac.dbRDA.nem.bray.lake <- dbrda(data = map_nem_dbRDA, bac_nem_dist~shared)
+bac.dbRDA.nem.bray.lake
+summary(bac.dbRDA.nem.bray.lake)
+# ANOVA
+set.seed(123)
+anova.cca(bac.dbRDA.nem.bray.lake, permutations = 999)
+
+# Pairwise
+bac_nem_perm_NemLake <- adonis2(bac_nem_dist ~ shared, data = map_nem_dbRDA, permutations = 999)
+bac_nem_perm_NemLake
+#Whole community Pairwise Adonis:
+library(pairwiseAdonis)
+set.seed(123)
+bac_nem_pairwise_NemLake = pairwise.adonis2(bac_nem_dist ~ shared, data = map_nem_dbRDA, nperm = 999)
+bac_nem_pairwise_NemLake
+
+
+#map_nem_dbrda <- data.frame(sample_data(bacasv_nem_id))
+# By NemLake
+# Make sure it follows RF model terms; Zn is includes here
+bac.dbRDA.nem.bray <- dbrda(data = map_nem_dbRDA, 
+                            bac_nem_dist~BacSedRich+shared+pH+Potassium+Copper+Zinc+Organic_Matter+Calcium)
+
+bac.dbRDA.nem.bray
+
+# Summarize and get all relevant info
+bac.dbRDA.nem.bray.summary <- summary(bac.dbRDA.nem.bray)
+bac.dbRDA.nem.bray.summary
+bac.dbRDA.nem.bray.summary$cont
+
+# Anova
+set.seed(123)
+anova.cca(bac.dbRDA.nem.bray)
+RsquareAdj(bac.dbRDA.nem.bray) # adjusted R-squared; 0.03250148
+# By term
+set.seed(123)
+anova.cca(bac.dbRDA.nem.bray, by = "term", permutations = 999)
+
+bac.dbRDA.nem.bray <- dbrda(data = map_nem_dbRDA, 
+                            bac_nem_dist~nem_id)
+
+######ModelChem####
+str(map_nem_dbRDA) # Make sure shared is a factor
+map_nem_dbRDA$shared <- as.factor(map_nem_dbRDA$shared)
+bac.dbRDA.nem.bray <- dbrda(data = map_nem_dbRDA, bac_nem_dist~shared + BacSedRich + pH + 
+                              Potassium + Sodium + Sulfate + Chloride + Boron + 
+                              Magnesium + Manganese + Organic_Matter) # Nitrate is collinear likely with BacSedRich
+
+bac.dbRDA.nem.bray
+# Zinc is collinear
+# Variance Inflation Factor (VIF) to assess multicollinearity:
+# VIF > 10 suggests problematic collinearity. Not sure about this test.
+vif.cca(bac.dbRDA.nem.bray)
+
+bac.dbRDA.nem.bray.summary <- summary(bac.dbRDA.nem.bray) # Full summary of dbRDA
+bac.dbRDA.nem.bray.summary # 14.29% of the variance is accounted for by the constraining variables
+# Check percentages
+bac.dbRDA.nem.bray.summary$concont # dbRDA1 explains 0.2379 of the 14.29% or 3.34%
+# dbRDA2 explains 12.93%R of the 14.08% or 1.82%
+set.seed(1234)
+anova(bac.dbRDA.nem.bray) # Model significance
+
+set.seed(1234)
+anova.cca(bac.dbRDA.nem.bray, by = "term", permutations = 999) # also look at by = "onedf"
+
+set.seed(1234)
+anova.cca(bac.dbRDA.nem.bray, by = "margin", permutations = 999)
+
+RsquareAdj(bac.dbRDA.nem.bray)
+# 0.04256609
+
+######Pairwise####
+# Test factors for significance BE CAREFUL SINCE THIS IS TESTED SEQUENTIALLY!
+library(pairwiseAdonis)
+#Whole community Pairwise Adonis:
+bac_nem_perm <- adonis2(bac_nem_dist~BacSedRich+shared  + pH + 
+                          Potassium + Sodium + Sulfate + Chloride + Boron + 
+                          Magnesium + Manganese + Organic_Matter, 
+                        data = map_nem_dbRDA, 
+                        permutation = 999)
+bac_nem_perm
+bac_nem_pairwise = pairwise.adonis2(bac_nem_dist~BacSedRich+shared  + pH + 
+                                      Potassium + Sodium + Sulfate + Chloride + Boron + 
+                                      Magnesium + Manganese + Organic_Matter, 
+                                    data = map_nem_dbRDA, 
+                                    nperm = 999)
+bac_nem_pairwise
+
+set.seed(123)
+bac_nem_pairwise = pairwise.adonis2(bac_nem_dist~shared, data = map_nem_dbRDA, nperm = 999)
+bac_nem_pairwise
+
+bac_nem_pairwise = pairwise.adonis2(bac_nem_dist~Lake, data = map_nem_dbRDA, nperm = 999)
+bac_nem_pairwise
+
+# Mallard and Island
+bacasv_nem_id_factors_mallard <- bacasv_nem_id %>% ps_filter(Lake == "Mallard's Arm")
+map_nem_mallard <- data.frame(sample_data(bacasv_nem_id_factors_mallard))
+
+bac_nem_dist_mallard <- phyloseq::distance(bacasv_nem_id_factors_mallard, method = "bray") 
+bac_nem_pairwise_mallard = pairwise.adonis2(bac_nem_dist_mallard~shared, data = map_nem_mallard, nperm = 999)
+bac_nem_pairwise_mallard
+
+# Island
+bacasv_nem_id_factors_island <- bacasv_nem_id %>% ps_filter(Lake == "Island")
+map_nem_island <- data.frame(sample_data(bacasv_nem_id_factors_island))
+
+bac_nem_dist_island <- phyloseq::distance(bacasv_nem_id_factors_island, method = "bray") 
+bac_nem_pairwise_island = pairwise.adonis2(bac_nem_dist_island~shared, data = map_nem_island, nperm = 999)
+bac_nem_pairwise_island
+
+# shared, chloride, magnesium, manganese, and nitrate. Even with nematoide richness as part of the eq
+# Not pH or potassium.
+# Determine variation by term. TESTS TERMS INDIVIDUALLY
+set.seed(123)
+anova.cca(bac.dbRDA.nem.bray, by = "margin", permutations = 999)
+set.seed(123)
+anova.cca(bac.dbRDA.nem.bray, by = "term", permutations = 999)
+# test model and axes for significance
+anova(bac.dbRDA.nem.bray) # Model significance
+set.seed(123)
+anova(bac.dbRDA.nem.bray, by="axis", perm.max=500) # test axes for significance
+
+
+######Plot####
+# Extract site scores and biplot scores
+site_scores <- scores(bac.dbRDA.nem.bray, display = "sites", scaling = 2)
+bp_scores <- scores(bac.dbRDA.nem.bray, display = "bp", scaling = 2)
+# Combine site scores with metadata
+site_df <- as.data.frame(site_scores)
+site_df$shared <- map_nem_dbRDA$shared
+
+#site_df$nem_id[site_df$nem_id == 'Neotobrilus sp. group 1'] <- "Neotobrilus sp."
+#site_df$nem_id[site_df$nem_id == 'Semitobrilus sp. group 1'] <- "Semitobrilus sp."
+#site_df$nem_id[site_df$nem_id == 'Tobrilus sp. group 1'] <- "Tobrilus sp."
+# Biplot arrows
+bp_df <- as.data.frame(bp_scores)
+bp_df$Variable <- rownames(bp_df)
+
+# Remove shared or NemLake variables
+bp_df <- bp_df %>% dplyr::filter(Variable != "sharedTobrilus:Island" & 
+                                   Variable != "sharedSemitobrilus:Mallard" & 
+                                   Variable != "sharedTobrilus:Mallard")
+
+
+# Example: vector of significant variables
+set.seed(123)
+anova.cca(bac.dbRDA.nem.bray, by = "term", permutations = 999) # Check which are sig
+# shared, chloride, 
+bp_df$Significant <- c("TRUE", "TRUE", "TRUE", "TRUE", "TRUE", "FALSE", "FALSE")
+
+bp_df$arrow_color <- ifelse(bp_df$Significant, "darkred", "grey")
+
+centroids <- site_df %>%
+  group_by(shared) %>%
+  summarise(dbRDA1 = mean(dbRDA1), 
+            dbRDA2 = mean(dbRDA2))
+
+
+# Plot
+library(ggrepel)
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+bac_nem_dbrda_plot <- ggplot() +
+  # Points: color by nematode, shape by lake
+  geom_point(data = site_df, 
+             aes(x = dbRDA1, 
+                 y = dbRDA2, 
+                 color = shared), 
+             size = 3) +
+  
+  # Arrows: no shape or color from site_df
+  geom_segment(data = bp_df,
+               aes(x = 0,
+                   y = 0, 
+                   xend = dbRDA1 * 3,
+                   yend = dbRDA2 * 3),
+               arrow = arrow(length = unit(0.2, "cm")),
+               size = 1,
+               inherit.aes = FALSE, # Prevents inheriting global aesthetics
+               color = bp_df$arrow_color) +
+  # Centroid points
+  geom_point(data = centroids, 
+             aes(x = dbRDA1, 
+                 y = dbRDA2, 
+                 color = shared), 
+             shape = 8, 
+             size = 6, 
+             #color = c("#F8766D", "#006e21", "#00BA38", "#619CFF", "#61EBFF"), 
+             color = c("#F8766D", "#00BA38", "#619CFF", "#61EBFF"), 
+             stroke = 1.5) +
+  #  "#00BA38", "#006e21, #619CFF"
+  # Centroids text
+  #geom_text_repel(data = centroids, 
+  #                aes(x = dbRDA1, 
+  #                    y = dbRDA2, 
+  #                    label = shared, 
+  #                    color = shared), 
+  #          color = "black", 
+  #          fontface = "bold", 
+  #          vjust = 0.5, 
+  #          hjust = 0.5) +
+
+  # Arrow labels
+  #geom_text_repel(data = bp_df,
+  #                aes(x = dbRDA1 * 3, y = dbRDA2 * 3, 
+  #                    label = Variable),
+  #                inherit.aes = FALSE,
+  #                color = "black", 
+  #                vjust = -0.5,
+  #                max.overlaps = 15) +
+  # Set up colors for Lake label
+  #scale_color_manual(limits = c("Tobrilus sp.", "Semitobrilus sp.", "Neotobrilus sp."),
+  #                  labels = c("Tobrilus sp.", "Semitobrilus sp.", "Neotobrilus sp."),
+  #                  values = c("#619CFF", "#00BA38", "#F8766D")) +
+  scale_color_manual(limits = c("Tobrilus:Mallard", "Tobrilus:Island", "Semitobrilus:Mallard", "Neotobrilus:Kokjohn"),
+                     labels = c("Tobrilus:Mallard", "Tobrilus:Island", "Semitobrilus:Mallard", "Neotobrilus:Kokjohn"),
+                     values = c("#61EBFF", "#619CFF", "#00BA38", "#F8766D")) +
+  #  c("#61EBFF", "#619CFF", "#00BA38", "#F8766D")) +
+  theme_bw() + 
+  theme(legend.position = "none",
+    panel.background = element_blank(),
+    panel.grid.major = element_blank(), 
+    panel.grid.minor = element_blank(),
+    axis.text.x = element_text(family = "Arial", size = 18),
+    axis.title.x = element_text(family = "Arial", size = 18),
+    axis.text.y = element_text(family = "Arial", size = 18),
+    axis.title.y = element_text(family = "Arial", size = 18)) 
+bac_nem_dbrda_plot
+
+
+# Save as png file
+path <- "C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/dbRDA/nematode/"
+ggsave("bac_nem_dbrda_shared_final_revisions.png", 
+       plot = bac_nem_dbrda_plot, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7000,
+       height = 4000,
+       units = "px")
+
+#####Sed####
+##Fix phyloseq objects and data frames
+######PCA####
+map_sed2 <- map_sed %>%
+  dplyr::select(-c("BacSedRich", "BacSedShan", "EukSedRich", "EukSedShan", "1:1_S_Salts_mmho/cm", "CEC_Sum_of_Cations_me_100g", 
+                   "id", "nem_id", "shared", "Lake", "Type", "Rep", "WDRF Buffer pH",))
+
+bac_lake_only <- prcomp(map_sed2, center = TRUE, scale. = TRUE)
+bac_lake_only
+bac_lake_scores <- as.data.frame(bac_lake_only$x)
+biplot(bac_lake_only)
+
+# Correlation
+sed_factors_cor <- cor(map_sed2)
+# Lake as color group
+bac_lake_scores$Lake <- map_sed$Lake
+# Variables
+variables <- as.data.frame(bac_lake_only$rotation)
+variables$variable <- rownames(variables)
+# Scaling variables for arrows
+variable_scale <- max(abs(bac_lake_scores[, c("PC1", "PC2", "PC3")])) / max(abs(variables[, c("PC1", "PC2", "PC3")])) * 0.7
+# Arrow variables
+variables$PC1_scaled <- variables$PC1 * variable_scale
+variables$PC2_scaled <- variables$PC2 * variable_scale
+variables$PC3_scaled <- variables$PC3 * variable_scale
+summary(bac_lake_only)$importance # Check all PC 
+
+
+
+# ggplot
+library(ggrepel)
+library(extrafont)
+font_import() # Import all fonts into R. This will take a sec.
+# Load fonts
+loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+
+sed_variables_pca_plot <- ggplot(bac_lake_scores, aes(x = PC1, y = PC2, color = Lake)) +
+  geom_point(size = 3) +
+  theme_bw() +
+  #stat_ellipse() +                  
+  # Arrows
+  geom_segment(data = variables,
+               aes(x = 0, y = 0, xend = PC1_scaled*3, 
+                   yend = PC2_scaled*3),
+               arrow = arrow(length = unit(0.4, "cm")),
+               color = "black", linewidth = 0.5) +
+  # Variable labels
+  geom_text_repel(data = variables,
+            aes(x = PC1_scaled, y = PC2_scaled, label = variable),
+            inherit.aes = FALSE) +
+  labs(x = paste0("PC1 (", round(summary(bac_lake_only)$importance[2, 1] * 100, 1), "% variance)"),
+       y = paste0("PC2 (", round(summary(bac_lake_only)$importance[2, 2] * 100, 1), "% variance)")) +
+  
+    theme(legend.position = "none",
+          panel.background = element_blank(),
+          panel.grid.major = element_blank(), 
+          panel.grid.minor = element_blank(),
+          axis.text.x = element_text(family = "Arial", size = 15),
+          axis.title.x = element_text(family = "Arial", size = 15),
+          axis.text.y = element_text(family = "Arial", size = 15),
+          axis.title.y = element_text(family = "Arial", size = 15)) +
+  scale_color_manual(name = NULL, 
+                     values = c("#c41509", "#00BA38", "#82ba00", "#F8766D", "#619CFF"))
+sed_variables_pca_plot
+
+# Save as png file
+path <- "C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/figures_and_tables/supp_fig3"
+ggsave("sed_factors_pca.png", 
+       plot = sed_variables_pca_plot, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7000,
+       height = 4000,
+       units = "px")
+
+# PC2 vs pC3
+sed_variables_pca_plot_pc2_pc3 <- ggplot(bac_lake_scores, aes(x = PC2, y = PC3, color = Lake)) +
+  geom_point(size = 3) +
+  theme_bw() +
+  #stat_ellipse() +                  
+  # Arrows
+  geom_segment(data = variables,
+               aes(x = 0, y = 0, xend = PC2_scaled*3, yend = PC3_scaled*3),
+               arrow = arrow(length = unit(0.4, "cm")),
+               color = "black", linewidth = 0.5) +
+  # Variable labels
+  geom_text_repel(data = variables,
+                  aes(x = PC2_scaled, y = PC3_scaled, label = variable),
+                  inherit.aes = FALSE) +
+  labs(x = paste0("PC2 (", round(summary(bac_lake_only)$importance[2, 1] * 100, 1), "% variance)"),
+       y = paste0("PC3 (", round(summary(bac_lake_only)$importance[2, 2] * 100, 1), "% variance)")) +
+  
+  theme(legend.position = "right",
+        panel.background = element_blank(),
+        panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(),
+        axis.text.x = element_text(family = "Arial", size = 15),
+        axis.title.x = element_text(family = "Arial", size = 15),
+        axis.text.y = element_text(family = "Arial", size = 15),
+        axis.title.y = element_text(family = "Arial", size = 15)) +
+  scale_color_manual(name = NULL, 
+                     values = c("#c41509", "#00BA38", "#82ba00", "#F8766D", "#619CFF"))
+sed_variables_pca_plot_pc2_pc3
+
+
+# Save plot
+path <- "C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/Betadisper/"
+ggsave("sed_pca_plot.png", 
+       plot = sed_variables_pca_plot, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7000,
+       height = 4000,
+       units = "px")
+
+# Re-intialize diversity metrics
+bac_alpha_stat_sed <- bac_alpha_stat %>% dplyr::filter(Type == "Sediment")
+euk_alph_stat_sed <- euk_alpha_stat %>% dplyr::filter(Type == "Sediment")
+# Keep Border and goose
+#bac_alpha_stat_sed <- bac_alpha_stat_sed %>% dplyr::filter(Lake != "Border" & Lake != "Goose")
+#euk_alpha_stat_sed <- euk_alpha_stat_sed %>% dplyr::filter(Lake != "Border" & Lake != "Goose")
+
+# Re-initialize metadata data frames
+#map_all <- map %>% dplyr::slice(-c(1:8))
+#map_bet_nem <- map_all %>% 
+#  dplyr::filter(nem_id != "none" & nem_id != "Semitobrilus sp. group 2")
+# Sediment onl
+
+# Sediment phyloseq object
+# No border or goose
+bacasv_sed <- bacasv_all %>% ps_filter(Type == "Sediment") # Keep Border and Goose
+bacasv_sed@sam_data$Lake <- as.factor(bacasv_sed@sam_data$Lake) # Make sure lake is a factor
+
+# bac_alpha_stat_sed_fixed <- bac_alpha_stat_sed %>% dplyr::filter(Lake != "Goose" & Lake != "Border")
+# Add Richness from BacSed and EukSed
+map_sed <- data.frame(sample_data(bacasv_sed))
+# Keep Border and Goose
+#bac_alpha_stat_sed_fixed <- bac_alpha_stat_sed %>% dplyr::filter(Lake != "Goose" & Lake != "Border")
+# Add Richness from BacSed and EukSed
+map_sed$BacSedRich <- bac_alpha_stat_sed$Observed
+map_sed$EukSedRich <- euk_alpha_stat_sed$Observed
+
+######Model####
+# Get Bray_Curtis distance matrix
+bacasv_sed2 <- bacasv_sed %>% ps_select(Lake,pH,Potassium,Copper,Organic_Matter, Zinc, Calcium)
+bac_sed_alpha <- estimate_richness(bacasv_sed2, measures = c("Observed", "Shannon"))
+map_sed <- data.frame(sample_data(bacasv_sed2))
+map_sed <- cbind(map_sed, bac_sed_alpha)
+map_sed$EukSedRich <- euk_alpha_stat_sed$Observed
+
+bac_sed_dist <- phyloseq::distance(bacasv_sed, method = "bray")
+
+# Run dbRDA function
+
+# Lake ID only
+bac.dbRDA.sed.bray.lake <- dbrda(data = map_sed, bac_sed_dist~EukSedRich) # Lake or EukSedRichness
+bac.dbRDA.sed.bray.lake
+summary(bac.dbRDA.sed.bray.lake)
+
+set.seed(123)
+anova.cca(bac.dbRDA.sed.bray.lake, permutations = 999)
+set.seed(123)
+anova.cca(bac.dbRDA.sed.bray.lake, by = "term", permutations = 999)
+
+# Pairwise
+######Pairwise####
+bac_sed_perm_lake <- adonis2(bac_sed_dist ~ Lake, data = map_sed,  permutations = 999)
+bac_sed_perm_lake
+#Whole community Pairwise Adonis:
+library(pairwiseAdonis)
+set.seed(123)
+bac_sed_pairwise_lake = pairwise.adonis2(bac_sed_dist ~ Lake, data = map_sed, nperm = 999)
+bac_sed_pairwise_lake
+
+# Keep it consistent with the results from random forest
+
+# Here is the one consistent with RF; Zn is not included
+bac.dbRDA.sed.bray <- dbrda(data = map_sed, bac_sed_dist~EukSedRich+Lake+pH+Potassium+Copper+Organic_Matter+Calcium)
+bac.dbRDA.sed.bray
+# Check all
+#bac.dbRDA.sed.bray <- dbrda(data = map_sed, bac_sed_dist~EukSedRich+Lake+pH+Potassium+Sodium+Sulfate+
+#                            Boron+Magnesium+Manganese+Zinc+Organic_Matter)
+# Richness and chemistries
+
+ # View model and check constrained and unconstrained
+# Summarize
+bac.dbRDA.sed.bray.summary <- summary(bac.dbRDA.sed.bray)
+bac.dbRDA.sed.bray.summary # Summarize data
+
+bac.dbRDA.sed.bray.summary$concont # Get explained variation
+
+# set seed and run anova and RESquareAdj
+set.seed(123)
+anova.cca(bac.dbRDA.sed.bray) # Model significance; p = 0.001
+RsquareAdj(bac.dbRDA.sed.bray) # adjusted R-squared; 0.5516276
+
+
+
+#####Reviewer 1##
+bac.dbRDA.sed.bray.r1 <- dbrda(data = map_sed, bac_sed_dist~pH+Potassium+Sodium+
+                              Sulfate+Chloride+Boron+Magnesium+Manganese+Nitrate+Zinc)
+# Richness and chemistries
+bac.dbRDA.sed.bray.r1 # View model and check constrained and unconstrained
+bac.dbRDA.sed.bray.r1.summary <- summary(bac.dbRDA.sed.bray.r1)
+bac.dbRDA.sed.bray.r1.summary # Summarize data
+
+bac.dbRDA.sed.bray.r1.summary$concont # Get explained variation
+# set seed and run anova and RSquareAdj
+set.seed(123)
+anova.cca(bac.dbRDA.sed.bray.r1) # Model significance; p = 0.001
+RsquareAdj(bac.dbRDA.sed.bray.r1) # adjusted R-squared; 0.3885877
+
+# Only lake
+bac.dbRDA.sed.bray.lake <- dbrda(data = map_sed, bac_sed_dist~Lake)
+bac.dbRDA.sed.bray.lake # View model and check constrained and unconstrained
+bac.dbRDA.sed.bray.lake.summary <- summary(bac.dbRDA.sed.bray.lake)
+bac.dbRDA.sed.bray.lake.summary
+bac.dbRDA.sed.bray.lake.summary$concont
+set.seed(123)
+anova(bac.dbRDA.sed.bray.lake) # Model significance
+RsquareAdj(bac.dbRDA.sed.bray.lake.summary)
+
+######Plot for Reviewer 1####
+# Extract site scores and biplot scores
+site_scores_sed_r1 <- scores(bac.dbRDA.sed.bray.r1, display = "sites", scaling = 2)
+bp_scores_sed_r1 <- scores(bac.dbRDA.sed.bray.r1, display = "bp", scaling = 2)
+
+# Combine site scores with metadata
+site_df_sed_r1 <- as.data.frame(site_scores_sed_r1)
+site_df_sed_r1$Lake <- map_sed$Lake
+# Re factor lake and nematode
+site_df_sed_r1$Lake <- factor(site_df_sed_r1$Lake, levels = c("Mallard's Arm", "Island", 
+                                                              "Goose", "Kokjohn", "Border"))
+
+# Biplot arrows
+bp_df_sed_r1 <- as.data.frame(bp_scores_sed_r1)
+bp_df_sed_r1$Variable <- rownames(bp_df_sed_r1)
+# Check variables
+bp_df_sed_r1$Variable <- as.factor(bp_df_sed_r1$Variable)
+bp_df_sed_r1$Variable
+
+# Check which are sig again
+set.seed(123)
+anova.cca(bac.dbRDA.sed.bray.r1, by = "term", permutations = 999) # Check which are sig
+# Significance column
+bp_df_sed_r1$Significant <- c("TRUE", "TRUE", "FALSE", "TRUE", "FALSE", 
+                              "FALSE", "FALSE", "FALSE", "FALSE", "FALSE")
+# Add significance to df
+bp_df_sed_r1$arrow_color <- ifelse(bp_df_sed_r1$Significant, "darkred", "grey")
+
+# Centroids
+centroids_r1 <- site_df_sed_r1 %>%
+  group_by(Lake) %>%
+  summarise(dbRDA1 = mean(dbRDA1), 
+            dbRDA2 = mean(dbRDA2))
+
+library(ggrepel)
+library(extrafont)
+font_import() # Import all fonts into R. This will take a sec.
+# Load fonts
+loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+# Plot
+bac_sed_dbrda_r1_plot <- ggplot() +
+  # Points: color by nematode, shape by lake
+  geom_point(data = site_df_sed_r1, 
+             aes(x = dbRDA1, 
+                 y = dbRDA2, 
+                 color = Lake), 
+             size = 4) +
+  #geom_polygon(data = site_df_sed, aes(x = dbRDA1, y = dbRDA2, color = Lake)) +
+  
+  # Arrows: no shape or color from site_df_sed
+  geom_segment(data = bp_df_sed_r1,
+               aes(x = 0, y = 0, xend = dbRDA1 * 4, yend = dbRDA2 * 4),
+               arrow = arrow(length = unit(0.2, "cm")),
+               size = 1,
+               inherit.aes = FALSE, # Prevents inheriting global aesthetics
+               color = bp_df_sed_r1$arrow_color) +
+  # Centroids points
+  geom_point(data = centroids_r1, 
+             aes(x = dbRDA1, y = dbRDA2), 
+             shape = 8, 
+             size = 6, 
+             color = "black", 
+             stroke = 1.5) +
+  # Centroids text
+  #geom_text(data = centroids_r1, 
+  #          aes(x = dbRDA1, y = dbRDA2, 
+  #              label = Lake), 
+  #          color = "black", 
+  #          fontface = "bold", 
+  #          vjust = 0.5, 
+  #          hjust = 0.5) +
+  
+  # Arrow labels
+  #geom_text_repel(data = bp_df_sed_r1,
+  #                aes(x = dbRDA1 * 3, 
+  #                    y = dbRDA2 * 3, 
+  #                    label = Variable),
+   #               inherit.aes = FALSE,
+  #                color = "black", 
+  #                  vjust = -0.5,
+  #                  max.overlaps = 15) +
+  # Set up colors for Lake label
+  scale_color_manual(limits = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border"),
+                     labels = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border"),
+                     values = c("#619CFF", "#00BA38", "#82ba00", "#F8766D", "#c41509")) +
+  #scale_shape_manual(values = c(4, 15, 17)) +
+  theme_bw() + 
+  labs(color = "Sediment") + 
+  theme(legend.position = "blank",
+        panel.background = element_blank(),
+        panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(),
+        legend.text = element_text(family = "Arial", size = 15),
+        legend.title = element_text(family = "Arial", size = 15),
+        axis.text.x = element_text(family = "Arial", size = 15),
+        axis.title.x = element_text(family = "Arial", size = 15),
+        axis.text.y = element_text(family = "Arial", size = 15),
+        axis.title.y = element_text(family = "Arial", size = 15)) #+
+#stat_ellipse(level = 0.95, data = site_df_sed, aes(x = dbRDA1, y = dbRDA2, color = Lake))
+bac_sed_dbrda_r1_plot
+
+path <- "C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/dbRDA/sediment/"
+ggsave("bac_sed_dbrda_legend_only_5_lakes_reviewer_1.png", 
+       plot = bac_sed_dbrda_r1_plot, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7000,
+       height = 4000,
+       units = "px")
+
+
+######ANOVA####
+# By model
+set.seed(123)
+anova(bac.dbRDA.sed.bray) # Model significance; p = 0.001
+# By axes
+set.seed(123)
+anova.cca(bac.dbRDA.sed.bray, by = "axis", permutations = 999) # dbRDA1-4 significant
+# By term
+set.seed(123)
+anova.cca(bac.dbRDA.sed.bray, by = "term", permutations = 999) # EukSedRich and Lake significant
+# By independent term
+set.seed(123)
+anova.cca(bac.dbRDA.sed.bray, by = "margin", permutations = 999) # Only lake significant if analyzed independently
+
+######Pairwise####
+bac_sed_perm <- adonis2(bac_sed_dist ~ Lake, data = map_sed,  permutations = 999)
+bac_sed_perm
+#Whole community Pairwise Adonis:
+set.seed(123)
+bac_sed_pairwise = pairwise.adonis2(bac_sed_dist ~ Lake, data = map_sed, nperm = 999)
+bac_sed_pairwise
+
+bac_sed_pairwise = pairwise.adonis2(bac_sed_dist~Lake, data = map_sed_dbRDA, nperm = 999)
+bac_sed_pairwise
+
+######Plot####
+# Extract site scores and biplot scores
+site_scores_sed <- scores(bac.dbRDA.sed.bray, display = "sites", scaling = 2)
+bp_scores_sed <- scores(bac.dbRDA.sed.bray, display = "bp", scaling = 2)
+
+# Combine site scores with metadata
+site_df_sed <- as.data.frame(site_scores_sed)
+site_df_sed$Lake <- map_sed$Lake
+# Re factor lake and nematode
+site_df_sed$Lake <- factor(site_df_sed$Lake, levels = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border"))
+
+# Biplot arrows
+bp_df_sed <- as.data.frame(bp_scores_sed)
+bp_df_sed$Variable <- rownames(bp_df_sed)
+
+# Rename "shared" results
+bp_df_sed$Variable <- as.character(bp_df_sed$Variable)
+bp_df_sed$Variable
+# Rename variables
+#bp_df_sed$Variable[bp_df_sed$Variable == 'LakeIsland'] <- "Island"
+#bp_df_sed$Variable[bp_df_sed$Variable == "LakeMallard's Arm"] <- "Mallard's Arm"
+#bp_df_sed$Variable[bp_df_sed$Variable == "LakeKokjohn"] <- "Kokjohn"
+#bp_df_sed$Variable[bp_df_sed$Variable == "LakeGoose"] <- "Goose"
+# Make sure they are factors 
+bp_df_sed$Variable <- as.factor(bp_df_sed$Variable)
+# Remove lake factors since those are for site_df_sed
+bp_df_sed <- bp_df_sed %>%
+  dplyr::filter(Variable != "LakeGoose" &
+                  Variable != "LakeIsland" &
+                  Variable != "LakeKokjohn" &
+                  Variable != "LakeMallard's Arm")
+
+# Check which are sig again
+set.seed(123)
+anova.cca(bac.dbRDA.sed.bray, by = "term", permutations = 999) # Check which are sig
+# Significance column
+bp_df_sed$Significant <- c("TRUE", "FALSE", "FALSE", "FALSE", "FALSE", "FALSE")
+#bp_df_sed$Significant <- c("TRUE", "TRUE", "TRUE", "TRUE", "FALSE", "FALSE", "FALSE", "FALSE")
+bp_df_sed$arrow_color <- ifelse(bp_df_sed$Significant, "darkred", "grey")
+
+# Centroids
+centroids <- site_df_sed %>%
+  group_by(Lake) %>%
+  summarise(dbRDA1 = mean(dbRDA1), 
+            dbRDA2 = mean(dbRDA2))
+
+library(ggrepel)
+library(extrafont)
+font_import() # Import all fonts into R. This will take a sec.
+# Load fonts
+loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+
+# Full plot
+bac_sed_dbrda_plot <- ggplot() +
+  # Points: color by nematode, shape by lake
+  geom_point(data = site_df_sed, aes(x = dbRDA1, y = dbRDA2, color = Lake), size = 3) +
+  
+  # Arrows: no shape or color from site_df_sed
+  geom_segment(data = bp_df_sed,
+               aes(x = 0, 
+                   y = 0, 
+                   xend = dbRDA1 * 4, 
+                   yend = dbRDA2 * 4),
+               arrow = arrow(length = unit(0.2, "cm")),
+               inherit.aes = FALSE, # Prevents inheriting global aesthetics
+               size = 1,
+               color = bp_df_sed$arrow_color) +
+  # Centroids points
+  geom_point(data = centroids, 
+             aes(x = dbRDA1, y = dbRDA2), 
+             shape = 8, 
+             size = 6, 
+             color = c("#619CFF", "#00BA38", "#82ba00", "#F8766D", "#c41509"), 
+             stroke = 1.5) +
+  # Centroids text
+  # geom_text(data = centroids, 
+  #            aes(x = dbRDA1, y = dbRDA2, 
+  #                label = Lake), 
+  #            color = "black", 
+  #            fontface = "bold", 
+  #            vjust = 0.5, 
+  #            hjust = 0.5) +
+  
+  # Arrow labels
+  #geom_text_repel(data = bp_df_sed,
+  #               aes(x = dbRDA1 * 3, 
+  #                   y = dbRDA2 * 3, 
+  #                    label = Variable),
+  #                inherit.aes = FALSE,
+  #                color = "black", 
+  #                vjust = -0.5,
+  #                max.overlaps = 15) +
+  # Set up colors for Lake label
+  scale_color_manual(limits = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border"),
+                     labels = c("Mallard's Arm", "Island", "Goose", "Kokjohn", "Border"),
+                     values = c("#619CFF", "#00BA38", "#82ba00", "#F8766D", "#c41509")) +
+  #scale_shape_manual(values = c(16, 15, 17)) +
+  theme_bw() + 
+  theme(legend.position = "none",
+        #legend.text = element_text(family = "Arial", size = 15),
+        #legend.title = element_text(family = "Arial", size = 15),
+        panel.background = element_blank(),
+        panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(),
+        axis.text.x = element_text(family = "Arial", size = 18),
+        axis.title.x = element_text(family = "Arial", size = 18),
+        axis.text.y = element_text(family = "Arial", size = 18),
+        axis.title.y = element_text(family = "Arial", size = 18)) #+ 
+#stat_ellipse(level = 0.95, data = site_df_sed, aes(x = dbRDA1, y = dbRDA2, color = Lake))
+bac_sed_dbrda_plot
+
+path <- "C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/dbRDA/sediment/"
+ggsave("bac_sed_dbrda_legend_only_5_lakes_revisions.png", 
+       plot = bac_sed_dbrda_plot, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7000,
+       height = 4000,
+       units = "px")
+
+
+###CAP####
+#####Nem####
+# Bray-Curtis Distance
+# Make sure shared is a factor
+bacasv_nem_id_fixed@sam_data$shared <- as.factor(bacasv_nem_id_fixed@sam_data$shared)
+
+bac_asv_nem_id_bray <- distance(bacasv_nem_id_fixed, method = "bray")
+bac_asv_nem_id_ord <- ordinate(physeq = bacasv_nem_id_fixed, 
+                               formula = bacasv_nem_id_fixed~shared, 
+                               method = "CAP",
+                               distance = "bray")
+# As data rame
+bac_asv_nem_id_ord_df <-  plot_ordination(bacasv_nem_id_fixed, bac_asv_nem_id_ord, 
+                                          type = "samples", 
+                                          color = "shared",
+                                          justDF = TRUE)
+# Centroids
+centroids <- bac_asv_nem_id_ord_df %>%
+  dplyr::group_by(shared) %>%
+  summarize(Axis.1 = mean(CAP1, na.rm = TRUE),
+            Axis.2 = mean(CAP2, na.rm = TRUE))
+    
+
+# Plot ordination
+bac_asv_nem_id_ord_plot <- ggplot(bac_asv_nem_id_ord_df, aes(x = CAP1, y = CAP2, color = shared)) +
+  geom_point(alpha = 0.7, size = 2) +
+  scale_color_manual(limits = c("Tobrilus:Mallard", "Tobrilus:Island", "Semitobrilus:Mallard","Neotobrilus:Kokjohn"),
+                     labels = c("Tobrilus:Mallard", "Tobrilus:Island", "Semitobrilus:Mallard","Neotobrilus:Kokjohn"),
+                     values = c("#61EBFF", "#619CFF", "#00BA38", "#F8766D")) +
+  theme_bw()
+bac_asv_nem_id_ord_plot
+
+
+######Permanova####
+library(pairwiseAdonis)
+map_nem <- map %>%
+  dplyr::filter(Type == "Nematode" &
+                  nem_id != "none" &
+                  nem_id != "Semitobrilus sp. group 2")
+# Look at betadisper 
+bac.nem.pseudo.bd <- betadisper((bac_asv_nem_id_bray), 
+                                map_nem$shared, type = "centroid")
+anova(bac.nem.pseudo.bd) 
+TukeyHSD(bac.nem.pseudo.bd) # 
+# PERMANOVA
+map_nem$shared <- as.factor(map_nem$shared)
+bac.nem.czm.perm <- adonis2(bac_asv_nem_id_bray~map_nem$shared,
+                            permutations = 999) 
+bac.nem.czm.perm # P = .001
+bac.nem.czm.perm <- as.matrix(bac.nem.czm.perm)
+#write.csv(bac.czm.perm, file="bac_permanova_aitchison.csv")
+#Whole community Pairwise Adonis:
+bac_nem_pairwise <- pairwise.adonis2(bac_asv_nem_id_bray~shared, 
+                                    data = map_nem, nperm = 999)
+bac_nem_pairwise
+bac_sed_pairwise <- as.matrix(bac_sed_pairwise)
+
+#####Sed####
+# Bray-Curtis Distance
+map_sed2 <- map_sed %>%
+  dplyr::select(-c("id", "nem_id", "shared", "Lake", "Type", "Rep", "WDRF Buffer pH"))
+# PCA
+bac_lake_only <- prcomp(map_sed2, center = TRUE, scale. = TRUE)
+bac_lake_only
+biplot(bac_lake_only)
+
+map_sed$chemPCA <- bac_lake_only$x[,1]
+# Use this in dbRDA instead of lake
+
+bac_asv_sed_bray <- distance(bacasv_sed, method = "bray")
+bac_asv_sed_ord <- ordinate(bacasv_sed, method = "MDS", 
+                            distance = bac_asv_sed_bray)
+# Plot ordination
+bac_asv_sed_ord_plot <- plot_ordination(bacasv_sed, bac_asv_sed_ord, 
+                                           type = "samples", 
+                                           color = "Lake")
+# Plot
+bac_asv_sed_ord_plot +
+  geom_polygon(aes(fill = Lake))
+theme_bw()
+
+
+#####Permanova####
+library(pairwiseAdonis)
+# Look at betadisper 
+bac.nem.pseudo.bd <- betadisper((bac_asv_nem_id_bray), map_nem$Lake, type = "centroid")
+anova(bac.nem.pseudo.bd) 
+TukeyHSD(bac.nem.pseudo.bd) # 
+# PERMANOVA
+map_nem$nem_id <- as.factor(map_nem$nem_id)
+bac.nem.czm.perm <- adonis2(bac_asv_nem_id_bray~map_nem$shared,
+                            permutations = 999) 
+bac.nem.czm.perm # P = .001
+bac.nem.czm.perm <- as.matrix(bac.nem.czm.perm)
+#write.csv(bac.czm.perm, file="bac_permanova_aitchison.csv")
+#Whole community Pairwise Adonis:
+bac_nem_pairwise <- pairwise.adonis2(bac_asv_nem_id_bray~shared, 
+                                     data = map_nem, nperm = 999)
+bac_nem_pairwise
+bac_sed_pairwise <- as.matrix(bac_sed_pairwise)
+
+
+#####All####
+# Bray-Curtis Distance
+bacasv_all2 <- bacasv_all %>%
+  ps_filter(shared != "Semitobrilus2:Island" &
+              shared != "Semitobrilus:Island")
+
+# Only include shared lakes for sediments abd Tobrilids
+bacasv_all_shared <- bacasv_all2 %>% ps_filter(Lake != "Border" &  Lake != "Goose")
+str(bacasv_all_shared)
+
+#bac_asv_all_bray <- distance(bacasv_all, method = "bray")
+bac_asv_all_ord <- ordinate(physeq = bacasv_all_shared,
+                            formula = bacasv_all_shared~Type+Lake, 
+                            method = "CAP",
+                            distance = "bray")
+
+bac_asv_all_ord_summary <- summary(bac_asv_all_ord)
+bac_asv_all_ord_summary
+
+set.seed(123)
+anova(bac_asv_all_ord)
+
+
+# As data frame
+bac_asv_all_ord_df <- plot_ordination(bacasv_all_shared, 
+                                      bac_asv_all_ord,
+                                      type = "samples",
+                                      shape = "Type",
+                                      color = "Lake",
+                                      justDF = TRUE)
+# Centroids
+centroids <- bac_asv_all_ord_df %>%
+  dplyr::group_by(Lake) %>%
+  summarize(Axis.1 = mean(CAP1, na.rm = TRUE),
+            Axis.2 = mean(CAP2, na.rm = TRUE))
+# Compute convex hull (smallest polygon enclosing the points) per Lake
+bac_asv_all_ord_df <- bac_asv_all_ord_df %>%
+  dplyr::mutate(group = interaction(Type, Lake, sep = ":"))
+
+# Compute convex hull per combined group
+# - chull() returns row indices in hull order
+# - Skip groups with < 3 points (can’t form a polygon)
+counts <- bac_asv_all_ord_df %>% count(group)
+valid_groups <- counts$group[counts$n >= 3]
+
+hulls <- bac_asv_all_ord_df %>%
+  filter(group %in% valid_groups) %>%
+  group_by(group) %>%
+  slice(chull(CAP1, CAP2)) %>%
+  ungroup()
+
+# Plot ordination
+library(extrafont)
+# font_import() # Import all fonts into R. This will take a sec.
+# loadfonts(device = "all") # Load all fonts from postscript, windows, etc.
+bac_asv_all_ord_plot <- ggplot(bac_asv_all_ord_df, aes(x = CAP1, y = CAP2, color = Lake, shape = Type)) +
+  geom_point(aes(fill = Lake, shape = Type), alpha = 0.85, size = 4) +
+  scale_fill_manual(limits = c("Mallard's Arm", "Island", "Kokjohn"),
+                    labels = c("Mallard's Arm", "Island", "Kokjohn"),
+                    values = c("#619CFF", "#00BA38", "#F8766D")) +
+  scale_color_manual(limits = c("Mallard's Arm", "Island", "Kokjohn"),
+                     labels = c("Mallard's Arm", "Island", "Kokjohn"),
+                     values = c("#619CFF", "#00BA38", "#F8766D")) +
+  #"#006e21"
+  # filled polygons per Type × Lake
+  geom_polygon(data = hulls, aes(group = group, fill=Lake), alpha = 0.20, color = NA) +
+  # outlined hull paths with linetype by Type
+ # geom_path(data = hulls,aes(group = group, color = Lake, linetype = Type), linewidth = 0.8) 
+
+  # Centroid points
+  #geom_point(data = centroids, 
+  #           aes(x = dbRDA1, y = dbRDA2, color = shared), 
+  #           shape = 8, 
+  #           size = 6, 
+  #           color = c("#F8766D", "#619CFF", "#00BA38", "#006e21", "#61EBFF"), 
+  #           stroke = 1.5)
+  theme_bw() +
+  theme(panel.background = element_blank(),
+        panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(),
+        #legend.position="none",
+        #axis.text.x = element_text(angle = 0, hjust = 0.5, family = "Arial", size = 15),
+        axis.title.x = element_text(family = "Arial", size = 17),
+        axis.title.y = element_text(family = "Arial", size = 17),
+        legend.title = element_text(family = "Arial", size = 15),
+        legend.text = element_text(family = "Arial", size = 15))
+bac_asv_all_ord_plot
+
+
+# Save plot
+path <- "C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/16s_no_dups/deblur/data analysis/figures and tables/dbRDA/"
+ggsave("bac_all_type_cap_3_LAKES.png", 
+       plot = bac_asv_all_ord_plot, 
+       path = path, 
+       device = 'png', 
+       dpi = 700,
+       width = 7000,
+       height = 4000,
+       units = "px")
+
+
+#####Permanova####
+bac_asv_all_bray <- distance(bacasv_all2, method = "bray")
+map_all <- data.frame(bacasv_all2@sam_data)
+
+library(pairwiseAdonis)
+
+
+# Look at betadisper 
+bac.all.pseudo.bd <- betadisper((bac_asv_all_bray), map_all$Type, type = "centroid")
+anova(bac.all.pseudo.bd) 
+TukeyHSD(bac.all.pseudo.bd) # 
+
+
+# PERMANOVA
+map_all$Lake <- as.factor(map_all$Lake)
+set.seed(123)
+bac.all.czm.perm <- adonis2(bac_asv_all_bray~map_all$Type, permutations = 999) 
+bac.all.czm.perm # P = .001
+bac.all.czm.perm <- as.matrix(bac.all.czm.perm)
+#write.csv(bac.czm.perm, file="bac_permanova_aitchison.csv")
+#Whole community Pairwise Adonis:
+bac_all_pairwise <- pairwise.adonis2(bac_asv_all_bray~Type, 
+                                     data = map_all, nperm = 999)
+bac_all_pairwise
+
+###Core####
+library(microbiome)
+# Reinitialize bac nem phyloseq
+bacasv_nem_id <- bacasv_all %>% ps_filter(Type == "Nematode" & nem_id != "none" & 
+                                            nem_id != "Semitobrilus sp. group 2")
+bacasv_nem_id_tobrilus <- bacasv_nem_id %>% ps_filter(nem_id == "Tobrilus sp. group 1")
+# Composition i.e. relative abundance version of data
+bac_nem_rel_tobrilus <- microbiome::transform(bacasv_nem_id_tobrilus, "compositional")
+# Relative population frequencies; at 1% compositional abundance threshold:
+head(prevalence(bac_nem_rel_tobrilus, detection = 1/100, sort = TRUE))
+# Absolute population frequencies (sample count):
+head(prevalence(bac_nem_rel_tobrilus, detection = 1/100, sort = TRUE, count = TRUE))
+# Core taxa
+bac.nem.core.taxa.standard <- core_members(bac_nem_rel_tobrilus, detection = 0, prevalence = 50/100)
+bac.nem.core.taxa.standard
+# A full phyloseq object of the core microbiota is obtained as follows:
+bac.nem.pseq.core <- core(bac_nem_rel, detection = 0, prevalence = .5)
+# Total core abundance in each sample (sum of abundances of the core members):
+bac.nem.core.abundance <- sample_sums(core(bac_nem_rel, detection = 0, prevalence = .5))
+
+
+###UpsetR####
+library(UpSetR)
+library(tidyverse)
+library(ComplexHeatmap)
+library(MicrobiotaProcess)
+library(ComplexUpset)
+#library(ggupset)
+#bac_nem <- bac %>% dplyr::select(c(-1:-12, -53:-56, -90:-93))
+#bac_nem <- bac_nem %>% dplyr::select(-"I.R3.N6")
+
+map_nem <- data.frame(sample_data(bacasv_nem_id_fixed))
+# Make sure shared is a factor
+map_nem$shared <- as.factor(map_nem$shared)
+# Get otu table too
+bac_nem <- data.frame(otu_table(bacasv_nem_id_fixed))
+bac_nem_id <- subset(bac_nem, select=colnames(bac_nem) %in% rownames(map_nem))
+
+######nem_id####
+bac.nem.id.data.sums <- aggregate(t(bac_nem_id), list(group = map_nem$shared), sum)
+bac.nem.id.data.binary <- (bac.nem.id.data.sums > 0) # logical, or
+bac.nem.id.data.binary <- (bac.nem.id.data.binary > 0)*1L # integer 01
+row.names(bac.nem.id.data.binary) = c("Neotobrilus:Kokjohn", "Semitobrilus:Mallard", "Tobrilus:Island", "Tobrilus:Mallard")
+
+bac.nem.id.final.data = as.data.frame(bac.nem.id.data.binary[,2:1384])
+# Make sure colors match Tobrilid
+color_set <- c("#61EBFF", "#619CFF", "#00BA38", "#f53224")
+# Upset plot
+bac_nem_upset <- UpSetR::upset(as.data.frame(t(bac.nem.id.final.data)), 
+                               nsets = 5, 
+                               nintersects = NA,
+                               sets.bar.color = color_set,
+                               sets.x.label = "Nematode:Lake",
+                               mainbar.y.label = "Number of ASVs",
+                               order.by = 'freq', 
+                               text.scale = 2,
+                               set_size.show = TRUE,
+                               mb.ratio = c(0.73, 0.27))
+bac_nem_upset 
+
+# with percentage
+library(gridExtra)
+skip_set_size_plot <- function(ups) {
+  main <- ups$Main_bar
+  ## find panel grob
+  panel_idx <- grep("panel", main$layout$name, fixed = TRUE)
+  ## find text grob
+  text_idx <- which(
+    vapply(main$grobs[[panel_idx]]$children, 
+           \(x) inherits(x, "text"), 
+           logical(1)))
+  tG <- main$grobs[[panel_idx]]$children[[text_idx]]
+  tG$label <- paste0(tG$label, " (",
+                     scales::label_percent(0.1)(as.numeric(tG$label) / 
+                                                  sum(as.numeric(tG$label))),
+                     ")")
+  main$grobs[[panel_idx]]$children[[text_idx]] <- tG
+  grid.newpage()
+  grid.draw(arrangeGrob(main, ups$Matrix, heights = ups$mb.ratio))
+}
+skip_set_size_plot(bac_nem_upset)
+
+
+######Sediment####
+# Make sure Border and Goose are here
+map_sed <- data.frame(sample_data(bacasv_sed))
+# Get otu table
+bac_sed <- data.frame(otu_table(bacasv_sed))
+
+# Upset setup
+bac.sed.data.sums <- aggregate(t(bac_sed), list(group = map_sed$Lake), sum)
+bac.sed.data.binary <- (bac.sed.data.sums > 0) # logical, or
+bac.sed.data.binary <- (bac.sed.data.binary > 0)*1L # integer 01
+View(bac.sed.data.sums)
+# Change rownames to lake
+row.names(bac.sed.data.binary) = c("Border", "Goose", "Island", "Kokjohn", "Mallard's Arm")
+#bac.final.data=as.data.frame(bac.data.binary[,2:4913])
+bac.sed.final.data = as.data.frame(bac.sed.data.binary[,2:34263])
+
+color_set <- c("#619CFF", "#00BA38", "#c41509", "#F8766D", "#82ba00")
+bac_sed_upset <- UpSetR::upset(as.data.frame(t(bac.sed.final.data)), 
+                               nsets = 5, 
+                               nintersects = NA,
+                               sets.bar.color = color_set,
+                               sets.x.label = "Lake",
+                               mainbar.y.label = "Number of ASVs",
+                               order.by = 'freq', 
+                               text.scale = 2, 
+                               mb.ratio = c(0.73, 0.27))
+bac_sed_upset
+
+# with percentage
+library(gridExtra)
+skip_set_size_plot <- function(ups) {
+  main <- ups$Main_bar
+  ## find panel grob
+  panel_idx <- grep("panel", main$layout$name, fixed = TRUE)
+  ## find text grob
+  text_idx <- which(
+    vapply(main$grobs[[panel_idx]]$children, 
+           \(x) inherits(x, "text"), 
+           logical(1)))
+  tG <- main$grobs[[panel_idx]]$children[[text_idx]]
+  tG$label <- paste0(tG$label, " (",
+                     scales::label_percent(0.1)(as.numeric(tG$label) / 
+                                                  sum(as.numeric(tG$label))),
+                     ")")
+  main$grobs[[panel_idx]]$children[[text_idx]] <- tG
+  grid.newpage()
+  grid.draw(arrangeGrob(main, ups$Matrix, heights = ups$mb.ratio))
+}
+skip_set_size_plot(bac_sed_upset)
+
+
+
+###Venn####
+#########All####
+library(MiscMetabar)
+library(microeco)
+library(file2meco)
+library(phyloseq)
+bacasv_rel <- clean_pq(bacasv_all)
+bacasv_rel <- bacasv_rel %>% ps_filter(nem_id != "Semitobrilus sp. group 2" &
+                                         shared != "Semitobrilus:Island")
+
+bacasv_all <- bacasv_all %>% ps_filter(nem_id != "Semitobrilus sp. group 2" & 
+                                         nem_id != "none" &
+                                         shared != "Semitobrilus:Island")
+
+# Only the 3 lakes share with the Tobrilids
+bacasv_all_shared <- bacasv_all %>% ps_filter(Lake != "Border" & Lake != "Goose")
+
+# Microeco object from phyloseq
+bac_all_microeco <- phyloseq2meco(bacasv_all_shared)
+
+#######Plot######
+bac_all_microeco_tmp <- bac_all_microeco$merge_samples("Type")
+bac_all_venn <- trans_venn$new(bac_all_microeco_tmp, ratio = NULL)
+bac_all_venn_plot <- bac_all_venn$plot_venn(text_size = 5.5)
+bac_all_venn_plot
+
+# Path and save
+path <- "C:/Users/rcritchfield/OneDrive - University of Florida/SALCI_2.0/figures_and_tables/supp_fig1"
+ggsave("bac_all_venn_final.png", 
+       plot = bac_all_venn_plot,
+       path = path, 
+       device = 'png', 
+       dpi = 700)
+
+# Which nematode ASVs are unique
+bac_all_diff <- as.data.frame(setdiff(bac_all_venn$data_details$Nematode, 
+                                      bac_all_venn$data_details$Sediment))
+View(bac_all_diff)
+
+######Sediment####
+bacasv_sed <- clean_pq(bacasv_sed)
+# microeco object
+bac_sed_microeco <- phyloseq2meco(bacasv_sed)
+# sed venn
+bac_sed_microeco_tmp <- bac_sed_microeco$merge_samples("Lake")
+bac_sed_venn <- trans_venn$new(bac_sed_microeco_tmp, ratio = "seqratio")
+bac_sed_venn$plot_venn()
